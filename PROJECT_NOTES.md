@@ -1292,3 +1292,22 @@ From `claude/v45-patterns-and-suggestions.md` (project). No prices, effects or s
 - **Research progress is a percentage everywhere** (`pctMeter`, floored so 100% means done): the research cards (book, bee, hive, fire, coal, old works), the drying and spent-flower research cards and their "Research: …" rows on the bench / hive cards. The goal pills already showed %. The "x research/s" chip on the cards is gone (the clock shows the pace); "paused" stays.
 - **One clock for the drying and spent-flower research too** (`labEtaText`, runtime `labEta`): time left at this pace while someone works on it, the time left when they stopped once they stop, "?" before anyone has started (and after a reload while paused). The card and the timer over the bench / hive use the same value; before, the card said "?" while the bench's timer showed a guess (time left at 1/s). The finds keep `etaText()` (S.story.eta), which already worked this way.
 - **Checks** (headless Chromium): controls (349, crew count expectation updated), polish (180), reset, tally, mining cards, card refresh and investments all pass; a V46 check covers pop case, focus pops (free ones, card open, followed, saved count, none from 4 clawed Robots over 60 s once the free ones are used), both truck tags in the hollow, % on the hollow hive card and the hive's research row, the spent-flower card's clock running and paused matching `labEtaText`, and the plant card's four crew rows; no page errors.
+
+## V47 (Nov 16): the ending's looks pass (bank attachments, light, leaves on the wind)
+
+Only `public/ending.js` changed; the full list is in `ENDING.md` (section V47). No story, timing or game changes; Tinker,
+the driver, the truck and `drawRobot` are untouched.
+
+- **Bank:** the eyeshades are redrawn (a thin band and a small see-through bill in front of the forehead, instead of a
+  wide crescent over the whole face). Wooden stands beside the pots: the chemist climbs one and pours from a glass
+  carboy over the rim (a stream, and the colour spreading through the mash as a spiral), the stirrers work from the
+  other with the paddle going in over the rim. Pots have fire doors, rivets, handles, and a brass tap the buckets are
+  filled at; buckets are tipped into a low feed trough with a lift tube up into the mill (the tall hopper is gone). The
+  sheet is a printed strip of notes on a real table top; the cutter drops loose notes onto its tray. The room has window
+  light on the floor, wall lamps, panelled wainscot and a patterned carpet.
+- **Every scene:** a few leaves drifting on the wind, a soft warm vignette, a shadow where a building meets the ground,
+  sparks as streaks. **Factory:** the welding arc and the paint booth light their surroundings; window light on the floor.
+- **Engine bits:** actors can sort by `o.zy` (standing on something), `stepTo()` hops up or down, `itemBucket` takes a
+  fill level, new `itemCarboy` / `itemNote`, `EN.dbg()` reports the pour, taps and trough.
+- **Checks** (headless Chrome, desktop and phone sizes): every scene and the whole ending with no page errors;
+  `tools/check-ending-replay.js` passes.

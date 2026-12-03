@@ -151,7 +151,7 @@ there are no more milestones.
   cornice, the portico with fluted columns, a fanlight and steps (its pediment drawn in front of the roof edge), dormers,
   chimney pots, cresting on the ridge, and the dome in full (`drawDome`): a stone drum with pilasters and lit windows, a
   glass dome with lead ribs and rings, a shine and a drifting glint, a gold band, and a little lantern with the gold coin.
-  The eyeshades are a stitched band with a buckle and a see-through green brim that tints the face under it.
+  The eyeshades are a stitched band with a buckle and a see-through green bill (V47: redrawn, see the V47 section).
 - **Inside:** a checkered marble floor with a red carpet from the door, wood panelling, a framed golden leaf, a
   landscape, a clock, columns and the round vault door on the back wall. Left → right: two piles of **leaf bags** →
   the **shredder** (bags tipped into its hopper, blades turning, shreds fly over to a pot) → **two big copper pots**
@@ -164,8 +164,9 @@ there are no more milestones.
   blades chew. About one leaf in eleven misses and lands on the floor (`M.spill`); a **sweeper** picks those up one by one
   into a dustpan and tips them back into the hopper.
 - **The pots run in batches** (`pot.st`): `fill` (the shredder fills it with leaf mash, brown) → `mix` (the chemist
-  pours something in from a jug, the stirrer stirs it to a grey sludge) → `dye` (the chemist pours in the green
-  colouring, it turns green) → `ready` (the bucket robots scoop it) → `fill` again. When we walk in, the back pot is
+  pours a bottle of size in, the stirrer stirs it to a grey sludge) → `dye` (the chemist pours in the green
+  colouring, it turns green) → `ready` (the bucket robots fill up at its tap) → `fill` again. (V47: how the pouring,
+  stirring and filling are drawn is in the V47 section.) When we walk in, the back pot is
   already green and buckets are going back and forth to the mill, while the front pot goes through mix → dye → green
   in front of us.
 - **Crew** (`build()`, 16 robots): three bag carriers, the chemist, a stirrer at each pot (long paddles going round),
@@ -194,6 +195,8 @@ there are no more milestones.
 - **Layout:** building x −400…400, back wall −340, front −38, walls 104 high; truck stops at x −150; main door −262,
   side door 312; container at (356, −10). Positions in `P` and `POTS`, the machines' state in `M`.
 - **Later:** a counter with a teller, coins as well as notes, the vault door opening, a robot counting money.
+- **V39:** two security cameras (`sc.cams`): one hanging under the frieze over the front door, one on a brass shelf on
+  the back wall right of the vault. Details in PROJECT_NOTES V39.
 
 ## Scene 3 — Storage (`makeStorage`, `storageRide`)
 
@@ -222,3 +225,75 @@ black while the truck is still driving.
   (`HEAPS`), plus ~160 loose leaves along the whole curb (`scatterLeaves`). The area behind the truck's stop, the front
   door and the side door/container are kept clear.
 - **Cash looks like the ending's green bills** everywhere in the yard (see PROJECT_NOTES V21.3).
+
+## V47 (Nov 16): a looks pass — where things attach, the bank's line, light and air
+
+Nothing about the story, the order of the scenes or their length changed (factory ~57 s, bank ~60–65 s, storage ~14 s,
+as before). Tinker, the driver, the truck and the yard's `drawRobot` are untouched; the ending's robots keep their looks
+(hard hats, vests and bow ties), only the eyeshade was redrawn. All in `public/ending.js`, marked `V47`.
+
+**Bank**
+
+- **Eyeshades** (`LOOKS.banker`, the `antenna` part): they used to be a wide green crescent that covered the eye and
+  stuck out both sides of the head, so it read as a bowl. Now: a thin stitched band round the top of the head with the
+  brass slide at the back, and a small dark-green see-through bill in **front** of the forehead only (the way the robot
+  faces), bound at its edge, dipping just over the top of the eye so the eye glows through it. Round heads get a
+  narrower band (`r.sty.round`).
+- **Stands at the pots** (`stand()`, `standL(p)`, `standR(p)`, `STAND_H` 32): a wooden block with a lower step each side
+  of every pot. Robots on a stand have their real screen `y` and a depth override `o.zy` (new in `draw()`: an actor
+  sorts by `zy` when it has one), so their shadow lies on the stand's top. `stepTo(o, x, y, dur)` is the little hop up
+  or down.
+- **The chemist's pour** (`M.dose`, `doseAt`, `drawDose`, `itemCarboy`): it carries a glass carboy to the left stand
+  (a crate of two more stands at its foot), climbs up, lifts the bottle over the rim with both arms and tips it. A
+  stream runs out of the neck, over the rim and onto the mash (`d.flow`), the bottle empties (`d.amt`), drops splash
+  where it lands. The pot shows what went in as streaks wound into a spiral from that spot (`p.doseCol`, `p.doseT`),
+  fading as `p.mix` / `p.green` rise, so the colour visibly spreads instead of the whole surface fading at once. Size
+  is pale blue (`SIZE`), the colouring green (`DYE`). The colour starts a few frames into the pour (it used to wait for
+  the pour to end) and the dye takes 4.2 s ÷ speed (was 2.2) so it can be watched. If the same pot wants the dye
+  straight after the size, the chemist stays up and takes the other bottle.
+- **Stirrers** stand on the right-hand stand and hold a long paddle in over the rim (`paddle(p, i)` gives where the
+  blade is; the robot's `hold` draws the shaft from the blade up through the hand, and the hand goes round with it via
+  `holdDx` / `holdDy`). The far half of the blade is tinted with the mash, and the pot draws its wake. Before, the
+  paddle was a line from a hand on the floor across the front of the copper.
+- **Pots** (`pot()`): brick courses and an arched iron fire door with flames behind its bars and a glow on the marble; a
+  riveted band, ring handles, a rolled rim with a highlight, the inside wall and the rim's shadow on the mash; the mash
+  turns with the paddle and bubbles once it's past `fill`.
+- **Taps** (`TAP`, `tapSpot(p)`, `p.tapBy`, `p.tap`): a brass tap with a red handle low on each pot's front. Bucket
+  robots queue, one at a time holds its bucket under it while a stream runs and the bucket's level rises
+  (`itemBucket` takes a level 0…1 now). Before, a bucket simply became full beside the pot.
+- **Feed trough and lift tube** (`TR`, `trough()`, `M.troughBy`): the mill's tall hopper (far above any robot's reach;
+  buckets threw drops up at it) is gone. A low steel funnel on legs stands in front of the mill's left end; a robot
+  stops beside it, tips its bucket over its lip (the sludge runs out in a stream, the level in the bucket drops), and
+  a tube with a sight glass carries the green up into a feed box over the drum (dashes climb while the mill runs).
+  Buckets walk round the stands (waypoints in the bucket job), and each has its own place to wait.
+- **Mill, sheet, cutter** (`mill()`, `sheetTable()`, `sheetStrip()`, `cutter()`): a second roller under the drum with
+  green along the nip, a belt wheel that turns, an exit lip; the table has a visible top and the sheet lies on it as a
+  printed strip of notes moving along (`M.sheet`), darker and shiny where it's still wet; the same strip runs onto the
+  cutter's bed as far as the blade. Each chop drops one loose note onto the tray (`fly('note')`, `itemNote`).
+- **The room** (`under()`): faint veins in the marble, the walls' shadow along the edges of the floor, light from the
+  front windows lying across the floor, a patterned carpet with a gold border and a fringe, raised panels and a skirting
+  board in the wainscot, a picture rail, the wall lighter toward the top, three brass wall lamps with green glass
+  shades and their glow, a shadow and a rim light on the vault door.
+- The sweeper waits a little further left (clear of the chemist's stand). Tour step 3 waits until a bucket has been
+  tipped into the trough before moving on to the cutter (at most 4.5 s); frames for steps 2 and 3 are a little wider.
+
+**Every scene**
+
+- **Leaves on the wind** (`updAmb`, `drawAmb`, `E.amb`): sixteen leaves drift down across the screen (in view space, so
+  there are as many at any zoom); they fade out over a building once it's opened up.
+- **Vignette** (`drawVignette`): warm light from the top left and slightly darker corners, drawn once into a small
+  picture per screen size.
+- **Buildings stand on the ground**: a soft shadow on the verge along the front wall while it's up (`drawShell`).
+- **Sparks** are short bright streaks along their flight instead of squares.
+
+**Factory**
+
+- The back wall's shadow along the floor and the warm light of its high windows lying on the concrete (`under()`).
+- The welding arc lights its bay: a flickering blue-white glow on the robot, the gantry and the floor (`assembly()`).
+- The paint booth's lamp throws its colour on the floor while it sprays (`booth()`).
+
+**For tests:** `EN.dbg()` also reports `dose` (the pour's flow), `tap` (per pot) and `trough` (a bucket being tipped).
+
+**Checks** (headless Chrome, 1280×800 and 390×844): each scene and the whole ending start to end with no page errors;
+close-ups of the pour, the tap, the trough, the sheet and the cutter; `tools/check-ending-replay.js` passes (three full
+tours, reload).

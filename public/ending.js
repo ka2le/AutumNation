@@ -105,6 +105,12 @@ function go(o, pts, sp, face){
 // wait until cond is true, but never longer than secs
 function within(secs, cond){ const t0 = E.t; return () => cond() || E.t - t0 > secs; }
 function* walk(o, pts, sp, face){ go(o, pts, sp, face); yield () => !o.goal; }
+// V47: a little hop from where it stands to (x1, y1) (up onto a step, down again); o.zy keeps its place in the depth order
+function* stepTo(o, x1, y1, dur){
+  const x0 = o.x, y0 = o.y, t0 = E.t; if (Math.abs(x1 - x0) > 0.5) o.face = x1 > x0 ? 1 : -1;
+  yield () => { const k = clamp((E.t - t0)/dur, 0, 1); o.x = lerp(x0, x1, ease(k)); o.y = lerp(y0, y1, ease(k)) - Math.sin(k*Math.PI)*4; return k >= 1; };
+  o.x = x1; o.y = y1;
+}
 function hop(o, x1, y1, end){ o.hop = { t: 0, dur: 0.9, x0: o.x, y0: o.y, x1, y1, end: end || 'idle' }; o.st = 'hop'; }
 // a little speech note over a robot ("!", "ooh")
 // NO DIALOG TEXT from any robot in the ending, ever (the player doesn't want words, "Welcome!" came back more than once).
@@ -129,6 +135,42 @@ function updTruck(T, dt){
 }
 
 // particles and flying things (cash into the truck, sparks, shreds, steam)
+// V47: a few leaves drifting down on the wind, in every scene (they stay out of a building you're looking into).
+// They live in view space (u, v: 0..1 across and down the screen plus a margin), so there are as many however far
+// the camera is in, and they slide past as it moves.
+function updAmb(dt){
+  if (!E.amb){ E.amb = []; for (let i = 0; i < 16; i++) E.amb.push({ u: Math.random()*1.3 - 0.15, v: Math.random()*1.3 - 0.15, s: rand(4.2, 6.4), ci: Math.floor(rand(0, H.LEAFC.length)), ph: rand(0, TAU), sp: rand(0.7, 1.3), rot: rand(0, TAU), d: rand(0.75, 1.15) }); E.ambCam = { x: E.cam.x, y: E.cam.y }; }
+  const z = E.cam.z, W = H.W, Hh = H.H, cx = (E.cam.x - E.ambCam.x)*z/W, cy = (E.cam.y - E.ambCam.y)*z/Hh; E.ambCam.x = E.cam.x; E.ambCam.y = E.cam.y;
+  for (const l of E.amb){
+    l.ph += dt*l.sp*1.8; l.rot += dt*(1.2 + Math.sin(l.ph)*1.6)*l.sp;
+    l.u += (-26*l.sp + Math.sin(l.ph)*16)*dt/W - cx*l.d; l.v += (20*l.sp + Math.cos(l.ph*0.7)*6)*dt/Hh - cy*l.d;
+    if (Math.abs(cx) > 0.5 || Math.abs(cy) > 0.5){ l.u = Math.random()*1.3 - 0.15; l.v = Math.random()*1.3 - 0.15; }   // (a cut: scatter them afresh)
+    if (l.u < -0.15) l.u += 1.3; else if (l.u > 1.15) l.u -= 1.3;
+    if (l.v > 1.15) l.v -= 1.3; else if (l.v < -0.15) l.v += 1.3;
+  }
+}
+function drawAmb(c){
+  if (!E.amb) return;
+  const V = view(), sc = E.scene, B = sc && sc.B, zs = clamp(1.5/E.cam.z, 0.5, 1.15);
+  for (const l of E.amb){
+    const x = V.x0 + l.u*(V.x1 - V.x0), y = V.y0 + l.v*(V.y1 - V.y0);
+    let a = 0.9;
+    if (B && x > B.x0 - 10 && x < B.x1 + 10 && y > B.yb - B.h - 6 && y < B.yf + 2) a *= 1 - B.reveal;   // (not inside a building we've opened up)
+    if (a < 0.03) continue;
+    c.globalAlpha = a; H.drawLeaf(c, x, y, l.s*zs, l.rot, l.ci, 0, 1, 1, 1, 0);
+  }
+  c.globalAlpha = 1;
+}
+let vigCv = null;
+function drawVignette(c, W, Hh){
+  if (!vigCv || vigCv.W !== W || vigCv.H !== Hh){
+    vigCv = document.createElement('canvas'); vigCv.W = W; vigCv.H = Hh; vigCv.width = Math.max(2, Math.round(W/4)); vigCv.height = Math.max(2, Math.round(Hh/4));
+    const g = vigCv.getContext('2d'), w = vigCv.width, h = vigCv.height;
+    const wg = g.createLinearGradient(0, 0, w, h); wg.addColorStop(0, 'rgba(255,206,130,.10)'); wg.addColorStop(0.5, 'rgba(255,206,130,0)'); wg.addColorStop(1, 'rgba(60,40,70,.07)'); g.fillStyle = wg; g.fillRect(0, 0, w, h);
+    const rg = g.createRadialGradient(w/2, h/2, Math.min(w, h)*0.42, w/2, h/2, Math.hypot(w, h)*0.56); rg.addColorStop(0, 'rgba(26,14,6,0)'); rg.addColorStop(1, 'rgba(26,14,6,.34)'); g.fillStyle = rg; g.fillRect(0, 0, w, h);
+  }
+  c.drawImage(vigCv, 0, 0, W, Hh);
+}
 function updParts(dt){
   for (const p of E.parts){
     p.t += dt;
@@ -247,6 +289,7 @@ function drawShell(c, B){
   for (const d of B.doors) c.rect(d.x + d.w/2, B.yf - d.h, -d.w, d.h);   // (the opposite winding cuts the doorway out)
   c.fill('evenodd');
   for (const d of B.doors){ const g = c.createLinearGradient(0, B.yf - d.h, 0, B.yf); g.addColorStop(0, 'rgba(20,14,10,.8)'); g.addColorStop(1, 'rgba(20,14,10,.35)'); c.fillStyle = g; c.fillRect(d.x - d.w/2, B.yf - d.h, d.w, d.h); }
+  { const sg = c.createLinearGradient(0, B.yf, 0, B.yf + 9); sg.addColorStop(0, 'rgba(30,20,8,.3)'); sg.addColorStop(1, 'rgba(30,20,8,0)'); c.fillStyle = sg; c.fillRect(B.x0 - 8, B.yf, w + 16, 9); }   // (V47: it stands on the ground)
   if (B.facade) B.facade(c, a);
   if (B.roof) B.roof(c, a);
   c.restore();
@@ -286,23 +329,24 @@ LOOKS.banker = (part, c, r, g) => {
   const { ax, ay, hx0, hy0, hw, hh } = g;
   c.strokeStyle = '#4a423b'; c.lineWidth = 1.2; c.beginPath(); c.moveTo(ax, ay); c.quadraticCurveTo(ax - 2, ay - 4, ax - 4, ay - 7); c.stroke();
   c.fillStyle = '#d9b75a'; ell(c, ax - 4, ay - 7.5, 1.8, 1.8); c.fill();
-  // the green eyeshade (V21: more like the real thing): a stitched band round the head with a little brass buckle at the
-  // back, and a stiff see-through green celluloid brim curving out over the eye, bound at the edge, that tints the face
-  // under it green
-  const bx0 = hx0 - 0.8, bw2 = hw + 1.6, byy = hy0 + 0.6, bh2 = 3.6;
-  { const sh = c.createLinearGradient(0, byy + bh2, 0, byy + bh2 + hh*0.5); sh.addColorStop(0, 'rgba(40,150,90,.32)'); sh.addColorStop(1, 'rgba(40,150,90,0)'); c.fillStyle = sh; c.fillRect(hx0, byy + bh2, hw, hh*0.5); }
-  c.fillStyle = '#245a38'; rr(c, bx0, byy, bw2, bh2, 1.2); c.fill();
-  c.fillStyle = '#3a7d52'; c.fillRect(bx0 + 0.6, byy + 0.3, bw2 - 1.2, 1);
-  c.strokeStyle = 'rgba(200,235,210,.55)'; c.lineWidth = 0.35; c.setLineDash([0.9, 0.9]); c.beginPath(); c.moveTo(bx0 + 1, byy + bh2 - 0.9); c.lineTo(bx0 + bw2 - 1, byy + bh2 - 0.9); c.stroke(); c.setLineDash([]);
-  c.fillStyle = '#d9b75a'; rr(c, bx0 + 0.6, byy + 0.5, 2.2, 2.6, 0.5); c.fill(); c.fillStyle = '#245a38'; c.fillRect(bx0 + 1.3, byy + 1.3, 0.8, 1);
-  // the brim, seen from the front and a little above: a wide shallow crescent of green celluloid standing out over the
-  // eye (a little toward where the robot faces), darker at the band, bound at its edge, with a shine along it
-  const sx = 1.2, L0 = hx0 - 3.2 + sx, L1 = hx0 + hw + 3.2 + sx, mid = (L0 + L1)/2, tY = byy + bh2 - 0.6, dip = 4.6 + hw*0.06;
-  const brim = () => { c.beginPath(); c.moveTo(L0, tY); c.quadraticCurveTo(mid, tY - 1.4, L1, tY); c.quadraticCurveTo(L1 + 0.6, tY + 1.6, L1 - 1.2, tY + 2.4); c.quadraticCurveTo(mid, tY + dip*1.6, L0 + 1.2, tY + 2.4); c.quadraticCurveTo(L0 - 0.6, tY + 1.6, L0, tY); c.closePath(); };
-  const bg = c.createLinearGradient(0, tY - 1, 0, tY + dip + 1); bg.addColorStop(0, 'rgba(26,104,58,.95)'); bg.addColorStop(0.55, 'rgba(56,160,96,.7)'); bg.addColorStop(1, 'rgba(130,220,160,.5)');
-  brim(); c.fillStyle = bg; c.fill();
-  c.strokeStyle = 'rgba(16,56,32,.95)'; c.lineWidth = 0.8; c.beginPath(); c.moveTo(L1 - 1.2, tY + 2.4); c.quadraticCurveTo(mid, tY + dip*1.6, L0 + 1.2, tY + 2.4); c.stroke();
-  c.strokeStyle = 'rgba(235,255,240,.8)'; c.lineWidth = 0.6; c.beginPath(); c.moveTo(L0 + 3, tY + 2.2); c.quadraticCurveTo(mid - 2, tY + dip*1.15, mid + hw*0.18, tY + dip*0.8); c.stroke();
+  // the green eyeshade (V47: a real one): a thin stitched band round the top of the head with a brass slide at the back, and
+  // a small see-through green bill that stands out in FRONT of the forehead only (the way the robot faces), bound at its
+  // edge. It dips just over the top of the eye, so the eye glows through it and the face stays readable.
+  const rnd = !!r.sty.round, inset = rnd ? hw*0.2 : 0.4;
+  const b0 = hx0 + inset, b1 = hx0 + hw - inset*0.6, bt = hy0 + (rnd ? 1.4 : 0.5), bb = bt + 2.5;
+  // the green light it throws on the face under it
+  { const sh = c.createLinearGradient(0, bb, 0, bb + hh*0.5); sh.addColorStop(0, 'rgba(46,160,96,.26)'); sh.addColorStop(1, 'rgba(46,160,96,0)'); c.fillStyle = sh; c.fillRect(hx0 + hw*0.34, bb, hw*0.66, hh*0.5); }
+  // the band (a little lower at the front, as it sits on a head seen from above)
+  c.fillStyle = '#1f4d33'; c.beginPath(); c.moveTo(b0, bt + 0.3); c.quadraticCurveTo((b0 + b1)/2, bt - 0.5, b1, bt + 0.5); c.lineTo(b1, bb + 0.4); c.quadraticCurveTo((b0 + b1)/2, bb - 0.5, b0, bb); c.closePath(); c.fill();
+  c.fillStyle = 'rgba(120,200,150,.5)'; c.fillRect(b0 + 0.8, bt + 0.55, b1 - b0 - 1.6, 0.55);
+  c.fillStyle = '#d9b75a'; rr(c, b0 + 0.5, bt + 0.2, 1.9, 2.3, 0.5); c.fill(); c.fillStyle = '#1f4d33'; c.fillRect(b0 + 1.05, bt + 0.9, 0.8, 0.9);
+  // the bill: from the middle of the band forward, out past the face
+  const v0 = hx0 + hw*0.42, v1 = b1 + 0.3, tipX = v1 + 5.6, low = bb + 3.3;
+  const bill = () => { c.beginPath(); c.moveTo(v0, bb - 0.2); c.lineTo(v1, bb - 0.5); c.quadraticCurveTo(tipX + 1.2, bb - 0.2, tipX - 0.4, bb + 2.3); c.quadraticCurveTo(hx0 + hw*0.84, low + 2.6, v0, bb + 0.5); c.closePath(); };
+  const bg = c.createLinearGradient(0, bb - 0.5, 0, low + 1); bg.addColorStop(0, 'rgba(16,78,44,.94)'); bg.addColorStop(0.55, 'rgba(34,122,72,.72)'); bg.addColorStop(1, 'rgba(84,176,120,.5)');
+  bill(); c.fillStyle = bg; c.fill();
+  c.strokeStyle = 'rgba(14,52,30,.9)'; c.lineWidth = 0.7; c.lineCap = 'round'; c.beginPath(); c.moveTo(tipX - 0.4, bb + 2.3); c.quadraticCurveTo(hx0 + hw*0.84, low + 2.6, v0, bb + 0.5); c.stroke();
+  c.strokeStyle = 'rgba(226,255,236,.55)'; c.lineWidth = 0.5; c.beginPath(); c.moveTo(hx0 + hw*0.68, bb + 0.7); c.quadraticCurveTo(v1 + 1.5, bb + 0.5, tipX - 1.6, bb + 1.5); c.stroke();
   return true;
 };
 LOOKS.twin = (part, c, r, g) => { if (part !== 'antenna') return; const { ax, ay, hw } = g; c.strokeStyle = '#4a423b'; c.lineWidth = 1.2; for (const dx of [0, hw*0.55]){ c.beginPath(); c.moveTo(ax + dx, ay); c.lineTo(ax + dx - 2, ay - 8); c.stroke(); c.fillStyle = r.sty.lamp || '#7fd0c0'; ell(c, ax + dx - 2, ay - 8.6, 1.9, 1.9); c.fill(); } return true; };
@@ -346,19 +390,35 @@ function itemCash(c, x, y, s, rot){
   c.restore();
 }
 function itemBucket(c, x, y, s, fill, col){
+  const f = fill === true ? 1 : +fill || 0;
   c.save(); c.translate(x, y); c.scale(s || 1, s || 1);
   c.strokeStyle = '#5d6669'; c.lineWidth = 0.8; c.beginPath(); c.arc(0, -7, 4.4, Math.PI, 0); c.stroke();
   c.fillStyle = '#8f999c'; c.beginPath(); c.moveTo(-4.6, -7); c.lineTo(4.6, -7); c.lineTo(3.6, 0); c.lineTo(-3.6, 0); c.closePath(); c.fill();
-  c.fillStyle = 'rgba(255,255,255,.35)'; c.fillRect(-3.4, -6, 1.2, 5);
-  if (fill){ c.fillStyle = col || '#4f9a3c'; ell(c, 0, -7, 4.2, 1.2); c.fill(); }
-  else { c.fillStyle = '#5d6669'; ell(c, 0, -7, 4.2, 1.2); c.fill(); }
+  c.fillStyle = 'rgba(255,255,255,.35)'; c.fillRect(-3.4, -6, 1.2, 5); c.fillStyle = 'rgba(0,0,0,.12)'; c.fillRect(1.8, -6.6, 1.6, 6.2);
+  c.fillStyle = '#4d5659'; ell(c, 0, -7, 4.2, 1.2); c.fill();
+  if (f > 0.03){ c.fillStyle = col || '#4f9a3c'; ell(c, 0, -7 + (1 - f)*0.5, 4.2 - (1 - f)*1.4, 1.2 - (1 - f)*0.45); c.fill(); if (f > 0.6){ c.fillStyle = 'rgba(255,255,255,.3)'; ell(c, -1.4, -7.2, 1.4, 0.35); c.fill(); } }
+  c.strokeStyle = '#aab3b6'; c.lineWidth = 0.5; c.beginPath(); c.ellipse(0, -7, 4.4, 1.3, 0, 0, Math.PI); c.stroke();
   c.restore();
 }
-function itemJug(c, x, y, s, tilt, col){
-  c.save(); c.translate(x, y); c.rotate(tilt || 0); c.scale(s || 1, s || 1);
-  c.fillStyle = col || '#9fc4d8'; rr(c, -3.4, -9, 6.8, 9, 2); c.fill();
-  c.fillStyle = 'rgba(255,255,255,.45)'; c.fillRect(-2.4, -8, 1, 6);
-  c.fillStyle = '#e8e2d1'; rr(c, -1.6, -11.5, 3.2, 3, 0.8); c.fill();
+// V47: a glass carboy (what the bank's chemist pours from): a round bottle with a short neck, a cork collar and a paper
+// label; you see what's left in it (amt 1 → 0). (x, y): the middle of its foot; rot turns it about the middle of its body
+function itemCarboy(c, x, y, s, rot, col, amt){
+  c.save(); c.translate(x, y - 6*(s || 1)); c.rotate(rot || 0); c.scale(s || 1, s || 1);
+  const body = () => { c.beginPath(); c.moveTo(-1.7, -10.4); c.lineTo(1.7, -10.4); c.lineTo(1.7, -7.4); c.bezierCurveTo(6.6, -6.4, 6.4, 5.2, 4.2, 6); c.lineTo(-4.2, 6); c.bezierCurveTo(-6.4, 5.2, -6.6, -6.4, -1.7, -7.4); c.closePath(); };
+  body(); c.fillStyle = 'rgba(214,236,240,.5)'; c.fill();
+  if (amt > 0.02){ c.save(); body(); c.clip(); c.fillStyle = col; const lv = 6 - 13*clamp(amt, 0, 1); c.fillRect(-7, lv, 14, 14); c.fillStyle = 'rgba(255,255,255,.28)'; c.fillRect(-7, lv, 14, 0.8); c.restore(); }
+  body(); c.strokeStyle = 'rgba(120,150,160,.85)'; c.lineWidth = 0.7; c.stroke();
+  c.fillStyle = 'rgba(255,255,255,.6)'; c.beginPath(); c.ellipse(-3, -1, 0.9, 3.6, 0.12, 0, TAU); c.fill();
+  c.fillStyle = '#f2e7cf'; c.fillRect(-0.6, -1.6, 4.2, 3.4); c.fillStyle = 'rgba(80,70,60,.5)'; c.fillRect(0.2, -0.7, 2.6, 0.5); c.fillRect(0.2, 0.4, 1.8, 0.5);
+  c.fillStyle = '#b8862a'; rr(c, -2.3, -11.6, 4.6, 1.8, 0.6); c.fill(); c.fillStyle = '#8a6040'; rr(c, -1.3, -13, 2.6, 1.8, 0.6); c.fill();
+  c.restore();
+}
+// one loose note (off the cutter)
+function itemNote(c, x, y, s, rot){
+  c.save(); c.translate(x, y); if (rot) c.rotate(rot); c.scale(s || 1, s || 1);
+  c.fillStyle = '#6fae55'; rr(c, -5.5, -2.6, 11, 5.2, 0.8); c.fill();
+  c.strokeStyle = 'rgba(230,250,210,.7)'; c.lineWidth = 0.5; rr(c, -4.6, -1.8, 9.2, 3.6, 0.5); c.stroke();
+  c.fillStyle = 'rgba(230,250,210,.75)'; ell(c, 0, 0, 1.5, 1.3); c.fill();
   c.restore();
 }
 function itemClipboard(c, x, y){ c.fillStyle = '#9a6a3c'; rr(c, x - 4, y - 10, 8, 10, 1); c.fill(); c.fillStyle = '#f4ecd8'; c.fillRect(x - 3, y - 8.5, 6, 7.5); c.fillStyle = '#6a6460'; c.fillRect(x - 1.5, y - 10.6, 3, 1.6); c.strokeStyle = 'rgba(80,70,60,.6)'; c.lineWidth = 0.5; for (const yy of [-6.6, -5, -3.4]){ c.beginPath(); c.moveTo(x - 2.2, y + yy); c.lineTo(x + 2.2, y + yy); c.stroke(); } }
@@ -608,6 +668,10 @@ function makeFactory(){
     for (let x = B.x0; x < B.x1; x += 48){ c.beginPath(); c.moveTo(x, B.yb); c.lineTo(x, B.yf); c.stroke(); }
     for (let y = B.yb; y < B.yf; y += 40){ c.beginPath(); c.moveTo(B.x0, y); c.lineTo(B.x1, y); c.stroke(); }
     const rnd = mulberry(5); c.fillStyle = 'rgba(60,52,44,.12)'; for (let k = 0; k < 16; k++){ ell(c, B.x0 + rnd()*(B.x1 - B.x0), B.yb + 10 + rnd()*(B.yf - B.yb - 20), 8 + rnd()*14, 3 + rnd()*5); c.fill(); }
+    // V47: the back wall's shadow along the floor, and the warm light of its high windows lying on the concrete
+    { const sg = c.createLinearGradient(0, B.yb, 0, B.yb + 24); sg.addColorStop(0, 'rgba(40,36,30,.3)'); sg.addColorStop(1, 'rgba(40,36,30,0)'); c.fillStyle = sg; c.fillRect(B.x0, B.yb, B.x1 - B.x0, 24);
+      for (const [x0, x1] of [[B.x0, B.x0 + 14], [B.x1, B.x1 - 14]]){ const g2 = c.createLinearGradient(x0, 0, x1, 0); g2.addColorStop(0, 'rgba(40,36,30,.2)'); g2.addColorStop(1, 'rgba(40,36,30,0)'); c.fillStyle = g2; c.fillRect(Math.min(x0, x1), B.yb, 14, B.yf - B.yb); } }
+    for (let x = B.x0 + 30; x < B.x1 - 40; x += 90){ const lg = c.createLinearGradient(0, B.yb + 18, 0, B.yb + 96); lg.addColorStop(0, 'rgba(255,226,160,.2)'); lg.addColorStop(1, 'rgba(255,226,160,0)'); c.fillStyle = lg; c.beginPath(); c.moveTo(x + 4, B.yb + 18); c.lineTo(x + 56, B.yb + 18); c.lineTo(x + 76, B.yb + 96); c.lineTo(x - 2, B.yb + 96); c.closePath(); c.fill(); }
     c.fillStyle = '#e8b93a'; c.fillRect(B.x0 + 6, -94, B.x1 - B.x0 - 12, 3); c.fillRect(B.x0 + 6, -56, B.x1 - B.x0 - 12, 3);
     c.save(); c.beginPath(); c.rect(P.belt.x0 - 20, P.belt.y - 30, B.x1 - P.belt.x0 + 20, 40); c.clip();
     for (let x = P.belt.x0 - 40; x < B.x1; x += 12){ c.fillStyle = (x/12) % 2 ? '#2f2a26' : '#e8b93a'; c.beginPath(); c.moveTo(x, P.belt.y + 10); c.lineTo(x + 6, P.belt.y + 10); c.lineTo(x + 12, P.belt.y + 4); c.lineTo(x + 6, P.belt.y + 4); c.closePath(); c.fill(); }
@@ -697,6 +761,14 @@ function makeFactory(){
       if (k > 1.4) itemShell(c, 0, -8, 1.25 + 0.1*Math.min(1, k - 1.4));
       if (k > 3){ c.fillStyle = '#c0c7cb'; rr(c, -6, -42, 18, 13, 4); c.fill(); c.fillStyle = '#2a2420'; ell(c, 6, -35, 3.6, 3.6); c.fill(); if (k > 4.8){ c.fillStyle = '#ffc457'; ell(c, 6.4, -35, 2, 2); c.fill(); } }
     }
+    if (k > 0.6 && k < 4.6){   // (V47: the arc: a flickering blue-white light on the robot, the gantry and the floor)
+      const fl = 0.55 + 0.45*Math.sin(E.t*53 + i*3)*Math.sin(E.t*31 + 1), wy = -22 + Math.sin(E.t*9 + i)*5;
+      c.globalCompositeOperation = 'lighter';
+      const wg = c.createRadialGradient(8, wy, 1, 8, wy, 34); wg.addColorStop(0, 'rgba(190,230,255,' + (0.55*fl) + ')'); wg.addColorStop(0.3, 'rgba(140,200,255,' + (0.22*fl) + ')'); wg.addColorStop(1, 'rgba(140,200,255,0)'); c.fillStyle = wg; c.fillRect(-28, wy - 34, 72, 68);
+      c.fillStyle = 'rgba(150,205,255,' + (0.14*fl) + ')'; ell(c, 6, 1, 44, 8); c.fill();
+      c.fillStyle = 'rgba(255,255,255,' + (0.9*fl) + ')'; ell(c, 8, wy, 1.8, 1.8); c.fill();
+      c.globalCompositeOperation = 'source-over';
+    }
     c.fillStyle = '#7d8b92'; c.fillRect(-82, -20, 26, 4); for (let j = 0; j < a.shell; j++) itemShell(c, -69, -20 - j*5, 0.7);
     c.fillStyle = '#7d8b92'; c.fillRect(-82, 8, 26, 4); for (let j = 0; j < a.tread; j++) itemTread(c, -69, 8 - j*3.6, 0.75);
     c.restore();
@@ -712,7 +784,7 @@ function makeFactory(){
     c.fillStyle = '#6b7276'; rr(c, -42, -78, 84, 10, 3); c.fill();
     for (const vx of [-16, 0, 16]){ c.fillStyle = '#4a4440'; rr(c, vx - 4, -84, 8, 7, 2); c.fill(); }
     c.fillStyle = on ? col : '#8a8078'; ell(c, 0, -40, 6, 6); c.fill();
-    if (on){ c.fillStyle = 'rgba(255,255,255,.35)'; ell(c, -1.5, -42, 2, 2); c.fill(); }
+    if (on){ c.fillStyle = 'rgba(255,255,255,.35)'; ell(c, -1.5, -42, 2, 2); c.fill(); c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.16 + Math.sin(E.t*11)*0.04; c.fillStyle = col; ell(c, 0, -40, 15, 15); c.fill(); ell(c, 0, 6, 34, 7); c.fill(); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; }   // (V47: its glow)
     c.restore();
   }
   function beltDraw(c){
@@ -1125,6 +1197,34 @@ function makeBank(){
   }
   const cash = holding((c, x, y) => itemCash(c, x + 3, y + 3, 0.8));
   const fillPot = () => POTS.filter(p => p.st === 'fill').sort((a, b) => b.L - a.L)[0];
+  // V47: where things attach. A wooden stand each side of every pot (the chemist climbs the left one to pour over the
+  // rim, the stirrer works from the right one, so the paddle goes in over the rim); a brass tap low on each pot's front
+  // that the buckets are filled at (one robot at a time: p.tapBy); and a low feed trough in front of the mill's left end
+  // that the buckets are tipped into (M.troughBy), with a lift tube up into the mill.
+  const STAND_H = 32, DYE = '#3fb24a', SIZE = '#a9d0e2';
+  const standL = p => ({ x: p.x - 66, y: p.y + 8 }), standR = p => ({ x: p.x + 66, y: p.y + 8 });
+  const TAP = { x: 20, y: -23 };                                   // the tap's mouth, from the pot's foot
+  const tapSpot = p => ({ x: p.x + TAP.x + 19, y: p.y + 16 });      // where a robot stands to hold its bucket under it
+  const TR = { x: P.mill.x - 70, y: P.mill.y + 10, h: 24 };        // the feed trough (its foot, and how high its rim is)
+  // where the paddle's blade is in a pot just now (it goes round the near half of the pot), and whether it's stirring
+  const paddle = (p, i) => { const on = p.L > 0.15, a = E.t*3 + i*1.7, dy = (1 - p.L)*15; return { on, a, x: p.x + 14 + (on ? Math.cos(a)*17 : 10), y: p.y - 59.5 + dy + (on ? Math.sin(a)*3.4 : 1.5) }; };
+  // what the chemist is pouring just now: the bottle held up over the rim (M.dose), its stream and where it lands
+  const doseAt = d => { const a = d.tip*1.95, cx = d.p.x - 52, cy = d.p.y - 86; return { a, cx, cy, mx: cx + Math.sin(a)*13.4, my: cy - Math.cos(a)*13.4, lx: d.p.x - 25, ly: d.p.y - 65.5 + (1 - d.p.L)*15 }; };
+  function drawDose(c){
+    const d = M.dose; if (!d) return; const w = d.w, g = doseAt(d);
+    c.strokeStyle = '#4a423b'; c.lineWidth = 2.2; c.lineCap = 'round';
+    for (const dd of [-4, 4]){ const hx = g.cx - 1 + dd*0.8, hy = g.cy + 3 + Math.abs(dd)*0.3; c.beginPath(); c.moveTo(w.x + 3 + dd, w.y - 25); c.quadraticCurveTo(w.x + 13 + dd, w.y - 40, hx, hy); c.stroke(); c.fillStyle = '#4a423b'; ell(c, hx, hy, 1.9, 1.9); c.fill(); }
+    if (d.flow > 0){
+      // the stream: out of the neck, over the rim and down onto the mash, wobbling a little; a ring where it lands
+      const wob = Math.sin(E.t*23)*0.7, k = d.flow;
+      const path = () => { c.beginPath(); c.moveTo(g.mx, g.my); c.quadraticCurveTo(g.mx + 8 + wob, g.my + 1.5, lerp(g.mx, g.lx, k), lerp(g.my, g.ly, k)); };
+      c.lineCap = 'round'; path(); c.strokeStyle = mix(d.col, '#1c3a22', 0.35); c.lineWidth = 3.4; c.stroke();
+      path(); c.strokeStyle = d.col; c.lineWidth = 2.2; c.stroke();
+      c.setLineDash([3, 5]); c.lineDashOffset = -E.t*60; path(); c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 0.8; c.stroke(); c.setLineDash([]); c.lineDashOffset = 0;
+      if (k >= 1){ const rp = (E.t*2.4) % 1; c.strokeStyle = 'rgba(255,255,255,' + (0.5*(1 - rp)) + ')'; c.lineWidth = 0.8; ell(c, g.lx, g.ly, 2 + rp*6, 0.6 + rp*1.7); c.stroke(); c.fillStyle = d.col; ell(c, g.lx, g.ly, 3.2, 1); c.fill(); }
+    }
+    itemCarboy(c, g.cx, g.cy + 6*1.3, 1.3, g.a, d.col, d.amt);
+  }
   function build(){
     // three bag carriers to the shredder, from two piles of bags
     // (V21: they take the bags the baggers outside have brought in: M.piles counts what's on each pile)
@@ -1151,40 +1251,97 @@ function makeBank(){
         yield* walk(w, [[STEP.x - 10, STEP.y + 14]]); w.hz = 0; M.step = null; yield 0.2;
       } })());
     });
-    // the chemist: something into a pot that's mixing, the green colouring into one that's ready for it
-    const ch = at(banker(4, { round: true }), -160, -226);
+    // the chemist: a bottle of size into a pot that's mixing, the green colouring into one that's ready for it.
+    // V47: it carries a glass carboy to the stand on the pot's left, climbs up, lifts it over the rim and tips it: a
+    // stream runs into the mash and the colour spreads from where it lands (the pot's own drawing: p.doseCol). If the
+    // same pot wants the next thing straight after, it stays up there and takes the other bottle.
+    const ch = at(banker(4, { round: true }), standL(POTS[1]).x - 30, POTS[1].y + 11);
     sc.chemist = ch;
+    const carried = col => holding((c, x, y) => itemCarboy(c, x + 3, y + 8, 0.95, 0, col, col ? 1 : 0));
     job((function*(){ for (;;){
       const need = () => POTS.find(p => (p.st === 'mix' && !p.added) || (p.st === 'dye' && !p.dyed));
-      yield need; const p = need(), dye = p.st === 'dye', col = dye ? '#3fb24a' : '#9fc4d8';
-      ch.hold = holding((c, x, y) => itemJug(c, x + 2, y + 2, 0.9, ch.holdUp ? 1.6 : 0, col));
-      yield* walk(ch, [[p.x - 62, p.y + 14]]); ch.face = 1; yield 0.3; ch.holdUp = true;
-      for (let k = 0; k < 14; k++){ E.parts.push({ k: 'drop', x: ch.x + 20, y: ch.y - 46, vx: rand(18, 34), vy: rand(-6, 6), g: 120, life: 0.55, t: 0, col }); yield 0.1; }
-      if (dye) p.dyed = true; else p.added = true;
-      ch.holdUp = false; yield 0.3; ch.hold = null; yield 0.5;
+      yield need; const p = need(), S2 = standL(p), foot = { x: S2.x - 30, y: S2.y + 3 };
+      ch.hold = carried(p.st === 'dye' ? DYE : SIZE);
+      yield* walk(ch, [[foot.x, foot.y]]); ch.face = 1; yield 0.15;
+      ch.zy = S2.y + 1; yield* stepTo(ch, S2.x - 21.5, S2.y - 20, 0.26); yield* stepTo(ch, S2.x, S2.y - STAND_H - 2, 0.3); ch.face = 1;
+      for (;;){
+        const dye = p.st === 'dye', col = dye ? DYE : SIZE;
+        ch.hold = null; const d = M.dose = { w: ch, p, col, tip: 0, amt: 1, flow: 0 };
+        for (let k = 1; k <= 8; k++){ d.tip = k/8; yield 0.035; }
+        for (let k = 1; k <= 4; k++){ d.flow = k/4; yield 0.03; }
+        for (let k = 0; k < 32; k++){
+          d.amt = 1 - (k + 1)/32;
+          if (k === 3 && p.st === (dye ? 'dye' : 'mix')){ if (dye) p.dyed = true; else p.added = true; p.doseCol = col; p.doseT = E.t; }
+          if (k % 3 === 0){ const g = doseAt(d); E.parts.push({ k: 'drop', x: g.lx, y: g.ly - 1, vx: rand(-16, 16), vy: rand(-34, -20), g: 150, life: 0.3, t: 0, col }); }
+          yield 0.05;
+        }
+        d.flow = 0; yield 0.12;
+        for (let k = 7; k >= 0; k--){ d.tip = k/8; yield 0.03; }
+        M.dose = null; ch.hold = carried(null);
+        yield within(4, () => p.st !== 'mix');
+        if (p.st === 'dye' && !p.dyed){ ch.hold = null; yield 0.4; ch.hold = carried(DYE); yield 0.35; continue; }   // (the other bottle, from the crate on the stand)
+        break;
+      }
+      yield* stepTo(ch, S2.x - 21.5, S2.y - 20, 0.26); yield* stepTo(ch, foot.x, foot.y, 0.26); ch.zy = null; yield 0.2; ch.hold = null; yield 0.3;
     } })());
-    // a stirrer at each pot: a long paddle that reaches up over the rim and goes round and round
+    // a stirrer at each pot, up on the stand at its right: a long paddle in over the rim, going round and round
+    // (V47: the blade is where the pot draws its wake, and the hand goes round with it)
     POTS.forEach((p, i) => {
-      const st = at(banker(1, { slim: true }), p.x + 62, p.y + 10, -1);
-      st.hold = (c, hx, hy, r) => { const on = p.L > 0.15, a = on ? Math.sin(E.t*3 + i) : 0, b = on ? Math.cos(E.t*3 + i) : 0; c.strokeStyle = '#8a6040'; c.lineWidth = 2.2; c.lineCap = 'round'; c.beginPath(); c.moveTo(hx - 4, hy + 6); c.lineTo(hx + 34 + a*9, hy - 44 + b*3); c.stroke(); c.fillStyle = '#7a5232'; ell(c, hx + 34 + a*9, hy - 44 + b*3, 4, 1.8); c.fill(); };
+      const S2 = standR(p), st = at(banker(1, { slim: true }), S2.x - 1, S2.y - STAND_H - 2, -1);
+      st.zy = S2.y + 1; st.holdUp = true; st.holdDy = -9;
+      st.hold = (c, hx, hy, r) => {
+        const q = paddle(p, i), tx = (q.x - r.x)*r.face, ty = q.y - r.y;   // (the blade, in the robot's own frame)
+        const ux = hx - tx, uy = hy - ty, L = Math.hypot(ux, uy) || 1, ex = hx + ux/L*8, ey = hy + uy/L*8;
+        c.lineCap = 'round'; c.strokeStyle = '#6e4a2c'; c.lineWidth = 2.8; c.beginPath(); c.moveTo(ex, ey); c.lineTo(tx, ty); c.stroke();
+        c.strokeStyle = '#9b7348'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(ex, ey - 0.4); c.lineTo(tx, ty - 0.4); c.stroke();
+        c.save(); c.translate(tx, ty); c.rotate(Math.atan2(uy, ux)); c.fillStyle = '#7a5232'; rr(c, -5, -3.4, 10, 6.8, 2.2); c.fill(); c.fillStyle = 'rgba(255,230,190,.25)'; c.fillRect(-3.5, -2.4, 7, 1); c.restore();
+        // the far half of the blade is under the mash
+        c.save(); c.globalAlpha *= 0.72; c.fillStyle = potCol(p); ell(c, tx - ux/L*3.2, ty - uy/L*3.2 + 0.6, 4.6, 2.6); c.fill(); c.restore();
+        r.holdDx = q.on ? -Math.cos(q.a)*3 - 1 : -1; r.holdDy = -9 + (q.on ? Math.sin(q.a)*1.6 : 0);
+      };
     });
-    // four bucket robots: green sludge from whichever pot is ready, to the roller mill
+    // four bucket robots: green sludge from whichever pot is ready, to the roller mill.
+    // V47: they queue for the tap on the pot's front, hold the bucket under it while it runs full, carry it round the
+    // stands to the mill's feed trough, and tip it in there
+    const empty = holding((c, x, y) => itemBucket(c, x + 2, y + 8, 1, 0));
     for (let i = 0; i < 4; i++){
       const w = at(banker(i % 2 ? 3 : 0, { patches: false }), 0 + i*16, -230 + i*10);
       (sc.buckets || (sc.buckets = [])).push(w);
       job((function*(){ yield i*1.2; for (;;){
-        w.hold = holding((c, x, y) => itemBucket(c, x + 2, y + 8, 1, false)); w.holdUp = false;
+        w.hold = empty; w.holdUp = false; w.full = false;
         const ready = () => POTS.filter(p => p.st === 'ready' && p.L > 0.04).sort((a, b) => b.L - a.L)[0];
-        yield ready; const p = ready();
-        yield* walk(w, [[p.x + 24 + (i % 3)*16, p.y + 40 + (i % 2)*6]]); w.face = -1;   // (V21.2: on the right, out of the shredder spout's stream)
-        if (!(p.st === 'ready' && p.L > 0.04)) continue;
-        yield 0.5; p.L = Math.max(0, p.L - 0.035); const col = potCol(p);
-        w.hold = holding((c, x, y) => itemBucket(c, x + 2, y + 8, 1, true, col)); w.full = true;
-        if (p.L < 0.04){ Object.assign(p, { st: 'fill', mix: 0, green: 0, added: false, dyed: false }); }
-        yield 0.3;
-        yield* walk(w, [[P.mill.x - 56, P.mill.y + 8 + (i % 2)*16]]); w.face = 1; w.holdUp = true; yield 0.5;
-        for (let k = 0; k < 6; k++) E.parts.push({ k: 'drop', x: w.x + 16, y: w.y - 44, vx: rand(10, 24), vy: rand(-20, -8), g: 140, life: 0.5, t: 0, col });
-        M.mill.ink = Math.min(4, M.mill.ink + 0.35); w.full = false; yield 0.4;
+        yield ready; const p = ready(), ts = tapSpot(p), front = p === POTS[1];
+        // to the queue in front of the pot, then to the tap when it's free
+        yield* walk(w, (front ? [[24, p.y + 34]] : []).concat([[ts.x + 24 + (i % 3)*17, p.y + 35 + (i % 2)*5]])); w.face = -1;
+        yield () => !p.tapBy; p.tapBy = w;
+        yield* walk(w, [[ts.x, ts.y + 18], [ts.x, ts.y]]); w.face = -1; yield 0.2;
+        if (p.st === 'ready' && p.L > 0.04){
+          const col = potCol(p); let f = 0;
+          w.hold = holding((c, x, y) => itemBucket(c, x + 2, y + 8, 1, f, col));
+          p.tap = 1; for (let k = 1; k <= 14; k++){ f = k/14; p.L = Math.max(0, p.L - 0.0025); yield 0.055; } p.tap = 0;
+          w.full = true;
+          if (p.L < 0.04){ Object.assign(p, { st: 'fill', mix: 0, green: 0, added: false, dyed: false, doseCol: null }); }
+          yield 0.25;
+          yield* walk(w, [[ts.x, ts.y + 18]]); p.tapBy = null;
+          // round the stirrer's stand to the trough
+          const wq = [TR.x - 46 - (i % 2)*21, TR.y + 30 + (i >> 1)*11];   // (each has its own place to wait its turn)
+          yield* walk(w, front ? [[24, p.y + 34], [24, TR.y + 34], wq] : [wq]); w.face = 1;
+          yield () => !M.troughBy; M.troughBy = w;
+          yield* walk(w, [[TR.x - 29, TR.y + 1]]); w.face = 1; w.holdUp = true; yield 0.3;
+          // tip it in: the bucket turns over its lip and the sludge runs into the trough
+          let tilt = 0;
+          w.hold = holding((c, x, y, r) => {
+            const lx = x + 6.4, ly = y + 1.5, tx = (TR.x - r.x)*r.face - 3, ty = TR.y - TR.h - r.y + 1;
+            if (tilt > 0.55 && f > 0.02){ c.lineCap = 'round'; c.strokeStyle = mix(col, '#1c3a22', 0.3); c.lineWidth = 3; c.beginPath(); c.moveTo(lx, ly); c.quadraticCurveTo(lx + 3, ly - 1, tx, ty); c.stroke(); c.strokeStyle = col; c.lineWidth = 1.9; c.stroke(); }
+            c.save(); c.translate(lx, ly); c.rotate(tilt*1.75); itemBucket(c, -4.4, 6.5, 1, f, col); c.restore();
+          });
+          for (let k = 1; k <= 6; k++){ tilt = k/6; yield 0.035; }
+          for (let k = 1; k <= 12; k++){ f = 1 - k/12; M.mill.ink = Math.min(4, M.mill.ink + 0.35/12); yield 0.05; }
+          w.full = false; yield 0.1;
+          for (let k = 5; k >= 0; k--){ tilt = k/6; yield 0.03; }
+          w.hold = empty; w.holdUp = false; yield 0.15;
+          yield* walk(w, [[TR.x - 30, TR.y + 16]]); M.troughBy = null;
+        } else { yield* walk(w, [[ts.x, ts.y + 18]]); p.tapBy = null; }
       } })());
     }
     // the stacker takes notes off the cutter's tray and stacks them into bundles on its table
@@ -1213,7 +1370,7 @@ function makeBank(){
     pol.hold = (c, hx, hy, r) => { const a = Math.sin(E.t*4); c.fillStyle = '#f4ecd8'; ell(c, hx + 3 + a*3, hy - 14 + Math.cos(E.t*4)*3, 4, 3); c.fill(); };
     pol.holdUp = true;
     // V21: a sweeper picks up the leaves that missed the hopper, one by one into a dustpan, and tips them back in
-    const sw = at(banker(2, { round: true }), P.shred.x + 62, P.shred.y + 56, -1);
+    const sw = at(banker(2, { round: true }), P.shred.x + 4, P.shred.y + 64, -1);
     sw.sp = 66; sc.sweeper = sw; sw.trips = 0;
     let pan = 0;
     sw.hold = holding((c, x, y) => {
@@ -1234,7 +1391,7 @@ function makeBank(){
       yield* walk(sw, [[P.shred.x + 40, P.shred.y + 14]]); sw.face = -1; sw.holdUp = true; yield 0.35;
       for (; pan > 0; pan--){ pourLeaf(sw.x - 14, sw.y - 52, false); yield 0.09; }
       yield 0.3; sw.holdUp = false; sw.trips++;
-      yield* walk(sw, [[P.shred.x + 62, P.shred.y + 56]]); sw.face = -1;
+      yield* walk(sw, [[P.shred.x + 4, P.shred.y + 64]]); sw.face = -1;
     } })());
     // V21.2: the greeter: waits just inside the front door; when the truck pulls up it comes out to meet Tinker, takes
     // the truck's load of leaves into a big sack, leads the way in and puts the sack on a pile by the shredder
@@ -1285,7 +1442,7 @@ function makeBank(){
       Object.assign(POTS[0], { st: 'ready', L: 1, mix: 1, green: 1, added: true, dyed: true });
       Object.assign(POTS[1], { st: 'fill', L: 0.1, mix: 0, green: 0, added: false, dyed: false });
       Object.assign(M.shred, { bags: 0, busy: 0, pile: 22 });
-      const ch = sc.chemist; if (!ch.goal && !ch.hold) Object.assign(ch, { x: POTS[1].x - 64, y: POTS[1].y + 16, face: 1 });   // (out of sight: ready by the front pot)
+      const ch = sc.chemist; if (!ch.goal && !ch.hold && ch.zy == null && !M.dose) Object.assign(ch, { x: standL(POTS[1]).x - 30, y: POTS[1].y + 11, face: 1 });   // (out of sight: ready by the front pot)
     }
     // the shredder chews a bag at a time while a pot is filling, and the spout on top blows the shreds into it
     const s = M.shred, fp = fillPot(), fast = sc.focus === 2 ? 3 : 1;
@@ -1309,7 +1466,7 @@ function makeBank(){
     for (const p of POTS){
       if (p.st === 'fill' && p.L >= 0.99) p.st = 'mix';
       if (p.st === 'mix' && p.added){ p.mix = Math.min(1, p.mix + dt*tempo(sc, 2)*fast/3.5); if (p.mix >= 1) p.st = 'dye'; }
-      if (p.st === 'dye' && p.dyed){ p.green = Math.min(1, p.green + dt*tempo(sc, 2)*fast/2.2); if (p.green >= 1) p.st = 'ready'; }
+      if (p.st === 'dye' && p.dyed){ p.green = Math.min(1, p.green + dt*tempo(sc, 2)*fast/4.2); if (p.green >= 1) p.st = 'ready'; }   // (V47: slow enough to watch the colour spread)
       if (p.L > 0.1 && Math.random() < dt*1.5) puff(p.x + rand(-24, 24), p.y - 70, 'rgba(240,240,230,.35)', rand(4, 7));
     }
     // the roller mill rolls the green out into one long sheet while it has sludge; the cutter chops the sheet into notes
@@ -1318,7 +1475,7 @@ function makeBank(){
     const tm = tempo(sc, 3);
     if (run){ m.ink = Math.max(0, m.ink - dt*0.09*tm); m.roll += dt*m.run*tm; M.sheet += dt*18*m.run*tm; }
     cu.down = Math.max(0, cu.down - dt*4);
-    if (run){ cu.t += dt*tm; if (cu.t > 0.9){ cu.t = 0; cu.down = 1; cu.tray++; sfx('tink', panOf(P.cut.x), 0.12); } }
+    if (run){ cu.t += dt*tm; if (cu.t > 0.9){ cu.t = 0; cu.down = 1; cu.tray++; sfx('tink', panOf(P.cut.x), 0.12); fly('note', P.cut.x + 4, P.cut.y - 39, P.cut.x - 6 + rand(0, 20), P.cut.y - 5, 0.3, 4, {}); } }   // (V47: the cut note drops onto the tray)
   }
   // V39: where the cameras look. Over the door: Tinker whenever it's out on the curb, else the truck while it's near,
   // else a slow sweep along the curb. Inside: Tinker while it's in, with a glance at one of the bankers now and then,
@@ -1344,19 +1501,49 @@ function makeBank(){
     const T2 = 32; c.fillStyle = '#d8ccb2';
     for (let x = B.x0, i = 0; x < B.x1; x += T2, i++) for (let y = B.yb, j = 0; y < B.yf; y += T2, j++) if ((i + j) % 2) c.fillRect(x, y, Math.min(T2, B.x1 - x), Math.min(T2, B.yf - y));
     c.fillStyle = 'rgba(255,255,255,.25)'; for (let k = 0; k < 9; k++){ const rnd = mulberry(k + 40); ell(c, B.x0 + rnd()*(B.x1 - B.x0), B.yb + rnd()*(B.yf - B.yb), 20, 3); c.fill(); }
-    c.fillStyle = '#9c3b2e'; c.fillRect(-282, -126, 40, B.yf + 126); c.fillRect(-282, -126, 590, 26); c.fillStyle = '#d9b75a'; c.fillRect(-282, -126, 590, 2); c.fillRect(-282, -102, 590, 2);
+    // V47: thin grey veins in some of the tiles, the wall's shadow along the back of the floor, and the light of the tall
+    // front windows lying across it
+    { const rnd = mulberry(311); c.strokeStyle = 'rgba(150,136,112,.13)'; c.lineWidth = 0.6;
+      for (let k = 0; k < 46; k++){ const x = B.x0 + 6 + rnd()*(B.x1 - B.x0 - 30), y = B.yb + 6 + rnd()*(B.yf - B.yb - 20), a = rnd()*TAU; c.beginPath(); c.moveTo(x, y); c.quadraticCurveTo(x + Math.cos(a)*9 + rnd()*6 - 3, y + Math.sin(a)*5, x + Math.cos(a)*18, y + Math.sin(a)*9 + rnd()*4 - 2); c.stroke(); } }
+    { const sg = c.createLinearGradient(0, B.yb, 0, B.yb + 22); sg.addColorStop(0, 'rgba(70,46,20,.3)'); sg.addColorStop(1, 'rgba(70,46,20,0)'); c.fillStyle = sg; c.fillRect(B.x0, B.yb, B.x1 - B.x0, 22);
+      for (const [x0, x1] of [[B.x0, B.x0 + 14], [B.x1, B.x1 - 14]]){ const g2 = c.createLinearGradient(x0, 0, x1, 0); g2.addColorStop(0, 'rgba(70,46,20,.22)'); g2.addColorStop(1, 'rgba(70,46,20,0)'); c.fillStyle = g2; c.fillRect(Math.min(x0, x1), B.yb, 14, B.yf - B.yb); } }
+    c.save(); c.beginPath(); c.rect(B.x0, B.yb, B.x1 - B.x0, B.yf - B.yb); c.clip();
+    for (const wx of [-150, -60, 30, 120, 210]){ const lg = c.createLinearGradient(0, B.yf - 78, 0, B.yf - 4); lg.addColorStop(0, 'rgba(255,238,180,0)'); lg.addColorStop(1, 'rgba(255,238,180,.3)'); c.fillStyle = lg; c.beginPath(); c.moveTo(wx - 15, B.yf - 4); c.lineTo(wx + 15, B.yf - 4); c.lineTo(wx + 44, B.yf - 78); c.lineTo(wx + 8, B.yf - 78); c.closePath(); c.fill(); }
+    c.restore();
+    // the carpet: deep red with a gold border and a darker band inside it
+    c.fillStyle = '#9c3b2e'; c.fillRect(-282, -126, 40, B.yf + 126); c.fillRect(-282, -126, 590, 26);
+    c.fillStyle = 'rgba(70,16,12,.3)'; c.fillRect(-276, -121.5, 578, 1.4); c.fillRect(-276, -106, 578, 1.4); c.fillRect(-277.4, -121.5, 1.4, B.yf + 121.5); c.fillRect(-248, -106, 1.4, B.yf + 106);
+    c.fillStyle = 'rgba(255,200,120,.16)'; for (let x = -262; x < 300; x += 22){ c.beginPath(); c.moveTo(x, -113); c.lineTo(x + 5, -117); c.lineTo(x + 10, -113); c.lineTo(x + 5, -109); c.closePath(); c.fill(); }
+    c.fillStyle = '#d9b75a'; c.fillRect(-282, -126, 590, 2); c.fillRect(-282, -102, 590, 2); c.fillRect(-282, -126, 2, B.yf + 126); c.fillRect(-244, -102, 2, B.yf + 102);
+    c.fillStyle = '#e8c96a'; for (let y = -124; y < -100; y += 3) c.fillRect(308, y, 4, 1.2);   // (a fringe at its far end)
     // the back wall: wood panels below, cream above, a painting of a golden leaf, a clock, and the big round vault door
     const by = B.yb - B.h;
     c.fillStyle = '#efe4c8'; c.fillRect(B.x0 - 8, by, B.x1 - B.x0 + 16, B.h);
     c.fillStyle = '#8a5a36'; c.fillRect(B.x0 - 8, B.yb - 40, B.x1 - B.x0 + 16, 40); c.fillStyle = '#6e4428'; for (let x = B.x0; x < B.x1; x += 40) c.fillRect(x, B.yb - 40, 2, 40);
     c.fillStyle = '#d9b75a'; c.fillRect(B.x0 - 8, B.yb - 42, B.x1 - B.x0 + 16, 3);
+    // V47: the wall catches more light toward the top; a picture rail; raised panels in the wainscot; a skirting board
+    { const wg = c.createLinearGradient(0, by, 0, B.yb - 42); wg.addColorStop(0, 'rgba(255,250,232,.5)'); wg.addColorStop(1, 'rgba(150,120,70,.12)'); c.fillStyle = wg; c.fillRect(B.x0 - 8, by, B.x1 - B.x0 + 16, B.h - 42); }
+    c.fillStyle = '#d8c9a4'; c.fillRect(B.x0 - 8, by + 8, B.x1 - B.x0 + 16, 2); c.fillStyle = 'rgba(120,96,56,.3)'; c.fillRect(B.x0 - 8, by + 10, B.x1 - B.x0 + 16, 1);
+    for (let x = B.x0; x < B.x1; x += 40){ c.fillStyle = 'rgba(50,26,10,.3)'; c.fillRect(x + 7, B.yb - 34, 28, 1); c.fillRect(x + 7, B.yb - 34, 1, 24); c.fillStyle = 'rgba(255,220,170,.2)'; c.fillRect(x + 7, B.yb - 10.5, 28, 1); c.fillRect(x + 34, B.yb - 34, 1, 24); }
+    c.fillStyle = '#5a361e'; c.fillRect(B.x0 - 8, B.yb - 5, B.x1 - B.x0 + 16, 5); c.fillStyle = 'rgba(255,220,170,.18)'; c.fillRect(B.x0 - 8, B.yb - 5, B.x1 - B.x0 + 16, 1);
+    // brass wall lamps with green glass shades, and their light on the wall
+    for (const lx of [-110, 96, 262]){
+      const ly = by + 34, fl = 0.9 + Math.sin(E.t*2.3 + lx)*0.05;
+      const hg = c.createRadialGradient(lx, ly + 2, 2, lx, ly + 2, 40); hg.addColorStop(0, 'rgba(255,226,150,' + (0.5*fl) + ')'); hg.addColorStop(1, 'rgba(255,226,150,0)'); c.fillStyle = hg; c.fillRect(lx - 40, ly - 38, 80, 80);
+      c.fillStyle = '#b8862a'; rr(c, lx - 2, ly + 6, 4, 9, 1.4); c.fill(); c.strokeStyle = '#b8862a'; c.lineWidth = 1.4; c.beginPath(); c.moveTo(lx, ly + 8); c.quadraticCurveTo(lx, ly + 2, lx, ly); c.stroke();
+      c.fillStyle = '#fff0bf'; ell(c, lx, ly + 0.5, 3.2, 2.2); c.fill();
+      c.fillStyle = '#2f6a42'; c.beginPath(); c.moveTo(lx - 7, ly + 1); c.quadraticCurveTo(lx - 5.5, ly - 6, lx, ly - 6.5); c.quadraticCurveTo(lx + 5.5, ly - 6, lx + 7, ly + 1); c.closePath(); c.fill();
+      c.fillStyle = 'rgba(255,255,255,.3)'; c.beginPath(); c.ellipse(lx - 2.6, ly - 3, 1.2, 2.4, 0.5, 0, TAU); c.fill(); c.fillStyle = '#d9b75a'; ell(c, lx, ly - 7, 1.3, 1.3); c.fill();
+    }
     c.fillStyle = '#b8862a'; rr(c, -250, by + 14, 56, 40, 2); c.fill(); c.fillStyle = '#f4ead2'; c.fillRect(-246, by + 18, 48, 32); H.drawLeaf(c, -222, by + 34, 11, -0.5, 2, 0, 1, 1, 1, 0);
     c.fillStyle = '#b8862a'; rr(c, 150, by + 18, 40, 30, 2); c.fill(); c.fillStyle = '#e9dcc0'; c.fillRect(153, by + 21, 34, 24); c.fillStyle = '#9fc4d8'; c.fillRect(153, by + 21, 34, 14); c.fillStyle = '#7d8c45'; c.beginPath(); c.moveTo(153, by + 45); c.lineTo(165, by + 31); c.lineTo(175, by + 39); c.lineTo(187, by + 29); c.lineTo(187, by + 45); c.closePath(); c.fill();
     c.fillStyle = '#f4ecd8'; ell(c, 40, by + 30, 11, 11); c.fill(); c.strokeStyle = '#6e4428'; c.lineWidth = 1.6; ell(c, 40, by + 30, 11, 11); c.stroke(); c.lineWidth = 1.2; c.beginPath(); c.moveTo(40, by + 30); c.lineTo(40, by + 22); c.moveTo(40, by + 30); c.lineTo(40 + Math.cos(E.t*0.5)*7, by + 30 + Math.sin(E.t*0.5)*7); c.stroke();
     const vx = P.vault.x, vy = B.yb - 52;
+    c.fillStyle = 'rgba(60,40,20,.22)'; ell(c, vx + 3, vy + 3, 36, 36); c.fill();   // (V47: its shadow on the wall)
     c.fillStyle = '#6b7276'; ell(c, vx, vy, 34, 34); c.fill(); c.fillStyle = '#9aa3a8'; ell(c, vx, vy, 29, 29); c.fill(); c.strokeStyle = '#6b7276'; c.lineWidth = 2; ell(c, vx, vy, 21, 21); c.stroke();
     c.save(); c.translate(vx, vy); c.rotate(E.t*0.2); c.strokeStyle = '#d9b75a'; c.lineWidth = 2.4; for (let k = 0; k < 3; k++){ c.rotate(TAU/3); c.beginPath(); c.moveTo(0, 0); c.lineTo(0, 15); c.stroke(); } c.fillStyle = '#d9b75a'; ell(c, 0, 0, 4, 4); c.fill(); c.restore();
     for (let k = 0; k < 8; k++){ const a = k*TAU/8; c.fillStyle = '#5d6569'; ell(c, vx + Math.cos(a)*31, vy + Math.sin(a)*31, 1.6, 1.6); c.fill(); }
+    c.strokeStyle = 'rgba(255,255,255,.45)'; c.lineWidth = 1.4; c.beginPath(); c.arc(vx, vy, 31.5, Math.PI*1.05, Math.PI*1.55); c.stroke(); c.strokeStyle = 'rgba(255,255,255,.3)'; c.lineWidth = 3; c.beginPath(); c.arc(vx, vy, 25, Math.PI*1.12, Math.PI*1.4); c.stroke();
     for (const x of [-150, -20, 230]){ c.fillStyle = '#e9dfc6'; c.fillRect(x - 7, by, 14, B.h); c.fillStyle = 'rgba(160,140,100,.3)'; for (const dx of [-4, 0, 4]) c.fillRect(x + dx - 0.5, by + 6, 1, B.h - 12); c.fillStyle = '#d6c8a8'; c.fillRect(x - 9, by, 18, 5); c.fillRect(x - 9, B.yb - 5, 18, 5); }
     c.fillStyle = B.side; c.fillRect(B.x0 - 8, by, 8, B.yf - by); c.fillRect(B.x1, by, 8, B.yf - by);
     // V21: leaves that missed the hopper, lying on the marble till the sweeper gets them
@@ -1419,50 +1606,180 @@ function makeBank(){
     c.fillStyle = on ? '#9fe08a' : '#2f4f38'; ell(c, -26, -20, 3, 3); c.fill();
     c.restore();
   }
+  // V47: a wooden stand beside a pot: a block with a plank top, and a lower step on its outer side (dir: -1 left, 1 right).
+  // With bottles: the chemist's, with a crate of carboys at its foot.
+  function stand(c, x, y, dir, bottles){
+    const Hs = STAND_H, w = 15, sx = dir > 0 ? x + w : x - w - 13;
+    c.fillStyle = 'rgba(30,24,12,.28)'; ell(c, x + dir*6 + 3, y + 3, 31, 6); c.fill();
+    c.fillStyle = '#6e4a2c'; c.fillRect(sx, y - 16, 13, 16); c.fillStyle = '#5e3c22'; c.fillRect(sx, y - 8, 13, 1);
+    c.fillStyle = '#a57d50'; c.fillRect(sx - (dir > 0 ? 0 : 1.5), y - 20, 14.5, 4.6); c.fillStyle = 'rgba(255,255,255,.16)'; c.fillRect(sx - (dir > 0 ? 0 : 1.5), y - 20, 14.5, 1.1);
+    c.fillStyle = '#7a5232'; c.fillRect(x - w, y - Hs, w*2, Hs);
+    c.fillStyle = '#5e3c22'; for (const yy of [-Hs + 10.5, -Hs + 21]) c.fillRect(x - w, y + yy, w*2, 1.1);
+    c.fillStyle = '#684428'; c.fillRect(x - w, y - Hs, 3, Hs); c.fillRect(x + w - 3, y - Hs, 3, Hs);
+    c.fillStyle = 'rgba(255,255,255,.1)'; c.fillRect(x - w, y - Hs, 1, Hs);
+    c.fillStyle = 'rgba(40,24,10,.28)'; c.fillRect(x - w, y - Hs, w*2, 2);
+    c.fillStyle = '#b08858'; c.fillRect(x - w - 1.5, y - Hs - 5, w*2 + 3, 5.4); c.fillStyle = 'rgba(255,255,255,.18)'; c.fillRect(x - w - 1.5, y - Hs - 5, w*2 + 3, 1.2);
+    c.fillStyle = 'rgba(60,36,16,.35)'; for (const px of [-5, 5]) c.fillRect(x + px, y - Hs - 5, 0.7, 5.4);
+    if (bottles){ const bx = x - 5, by2 = y + 9;   // a low crate of carboys in front of it
+      c.fillStyle = 'rgba(30,24,12,.25)'; ell(c, bx + 2, by2 + 1.5, 15, 3.4); c.fill();
+      itemCarboy(c, bx - 6, by2 - 3, 0.9, 0, SIZE, 1); itemCarboy(c, bx + 5, by2 - 3, 0.9, 0, DYE, 1);
+      c.fillStyle = '#8a6040'; rr(c, bx - 13, by2 - 7, 26, 8, 1); c.fill(); c.fillStyle = '#6e4a2c'; c.fillRect(bx - 13, by2 - 3.6, 26, 0.9); c.fillStyle = 'rgba(255,255,255,.14)'; c.fillRect(bx - 13, by2 - 7, 26, 1); }
+  }
+  // V47: a pot in more detail. A brick stove with an iron fire door (the fire flickers behind its bars and glows on the
+  // floor), a riveted copper pot with ring handles and a rolled rim, and a brass tap on its front that runs while a
+  // bucket is filled (P2.tap). The mash inside shows its level, turns slowly with the paddle (a wake behind the blade),
+  // bubbles once it's cooked, and takes what the chemist pours in as streaks drawn out into a spiral that fade as it mixes.
   function pot(c, P2){
-    const col = potCol(P2), lvl = P2.L;
+    const col = potCol(P2), lvl = P2.L, i = POTS.indexOf(P2), hot = 0.62 + Math.sin(E.t*7 + P2.x)*0.12 + Math.sin(E.t*17.3)*0.06;
     c.save(); c.translate(P2.x, P2.y);
-    c.fillStyle = 'rgba(30,24,12,.3)'; ell(c, 4, 4, 56, 12); c.fill();
-    c.fillStyle = '#8a4e35'; rr(c, -44, -18, 88, 20, 3); c.fill(); c.fillStyle = '#6e3c28'; for (let x = -40; x < 44; x += 14) c.fillRect(x, -18, 1.5, 20);
-    c.fillStyle = 'rgba(255,150,60,' + (0.6 + Math.sin(E.t*7 + P2.x)*0.15) + ')'; rr(c, -14, -12, 28, 10, 3); c.fill();
-    const g = c.createLinearGradient(-46, 0, 46, 0); g.addColorStop(0, '#8a4a22'); g.addColorStop(0.35, '#d08a4a'); g.addColorStop(1, '#7a3e1c');
-    c.fillStyle = g; c.beginPath(); c.moveTo(-46, -66); c.bezierCurveTo(-48, -20, -30, -14, 0, -14); c.bezierCurveTo(30, -14, 48, -20, 46, -66); c.closePath(); c.fill();
-    c.fillStyle = '#5a2e14'; ell(c, 0, -66, 46, 11); c.fill();
-    // (V21.2: the level shows: a low pot's surface sits deeper inside the rim, clipped by it)
-    if (lvl > 0.02){ const dy = (1 - lvl)*15; c.save(); ell(c, 0, -66, 45, 10.5); c.clip();
-      c.fillStyle = col; ell(c, 0, -66 + dy, 42*(0.8 + lvl*0.2), 9*(0.8 + lvl*0.2)); c.fill();
-      c.fillStyle = 'rgba(255,255,255,.18)'; ell(c, -10 + Math.sin(E.t*3)*8, -68 + dy, 9, 2.4); c.fill();
-      if (P2.st !== 'fill' || lvl > 0.3){ c.fillStyle = 'rgba(0,0,0,.12)'; for (let k = 0; k < 3; k++){ const a = E.t*2 + k*2.1; ell(c, Math.cos(a)*24, -66 + dy + Math.sin(a)*4, 4, 1.4); c.fill(); } }
-      c.restore(); }
-    c.strokeStyle = '#e9a85e'; c.lineWidth = 2; ell(c, 0, -66, 46, 11); c.stroke();
+    c.fillStyle = 'rgba(30,24,12,.3)'; ell(c, 4, 4, 58, 12); c.fill();
+    // the stove
+    c.fillStyle = '#8a4e35'; rr(c, -44, -18, 88, 20, 3); c.fill();
+    c.fillStyle = 'rgba(60,24,14,.4)'; for (let r = 0; r < 3; r++){ c.fillRect(-43, -11.6 + r*6.4, 86, 0.9); for (let x = -38 + (r % 2)*7; x < 42; x += 14) c.fillRect(x, -18 + r*6.4, 0.9, 6.4); }
+    c.fillStyle = 'rgba(255,255,255,.14)'; c.fillRect(-42, -18, 84, 1.1); c.fillStyle = 'rgba(0,0,0,.14)'; c.fillRect(24, -18, 20, 20);
+    const door = () => { c.beginPath(); c.moveTo(-14, 1); c.lineTo(-14, -8); c.quadraticCurveTo(-14, -15, 0, -15); c.quadraticCurveTo(14, -15, 14, -8); c.lineTo(14, 1); c.closePath(); };
+    door(); c.fillStyle = '#2a1c16'; c.fill();
+    c.save(); door(); c.clip();
+    { const fg = c.createLinearGradient(0, -15, 0, 1); fg.addColorStop(0, 'rgba(255,120,30,' + (0.35*hot) + ')'); fg.addColorStop(1, 'rgba(255,190,80,' + (0.95*hot + 0.1) + ')'); c.fillStyle = fg; c.fillRect(-14, -15, 28, 16); }
+    for (let k = 0; k < 4; k++){ const fx = -9 + k*6, fh = 6 + Math.sin(E.t*(9 + k*2.3) + k*1.7 + P2.x)*2.6; c.fillStyle = k % 2 ? 'rgba(255,224,130,.9)' : 'rgba(255,160,50,.9)'; c.beginPath(); c.moveTo(fx - 3, 1); c.quadraticCurveTo(fx - 2.4, -fh*0.6, fx + Math.sin(E.t*6 + k)*1.2, -fh - 3); c.quadraticCurveTo(fx + 2.4, -fh*0.6, fx + 3, 1); c.closePath(); c.fill(); }
+    c.fillStyle = '#2a1c16'; for (const bx of [-8, -2.6, 2.6, 8]) c.fillRect(bx - 0.6, -15, 1.2, 16);
+    c.restore();
+    door(); c.strokeStyle = '#4a3a34'; c.lineWidth = 1.6; c.stroke();
+    // the copper
+    const bowl = () => { c.beginPath(); c.moveTo(-46, -66); c.bezierCurveTo(-48, -20, -30, -14, 0, -14); c.bezierCurveTo(30, -14, 48, -20, 46, -66); c.closePath(); };
+    const g = c.createLinearGradient(-46, 0, 46, 0); g.addColorStop(0, '#8a4a22'); g.addColorStop(0.3, '#d49152'); g.addColorStop(0.5, '#c07a3e'); g.addColorStop(1, '#73391a');
+    bowl(); c.fillStyle = g; c.fill();
+    c.save(); bowl(); c.clip();
+    c.fillStyle = 'rgba(255,225,180,.22)'; c.beginPath(); c.ellipse(-22, -40, 5, 24, 0.08, 0, TAU); c.fill();
+    c.fillStyle = 'rgba(70,30,10,.3)'; c.fillRect(-50, -56, 100, 3.2); c.fillStyle = 'rgba(255,220,170,.25)'; c.fillRect(-50, -56.8, 100, 0.9);
+    c.fillStyle = 'rgba(60,26,8,.6)'; for (let x = -42; x <= 42; x += 7){ ell(c, x, -54.4, 0.85, 0.85); c.fill(); }
+    { const ug = c.createLinearGradient(0, -30, 0, -14); ug.addColorStop(0, 'rgba(40,14,4,0)'); ug.addColorStop(1, 'rgba(40,14,4,.4)'); c.fillStyle = ug; c.fillRect(-50, -30, 100, 16); }
+    c.fillStyle = 'rgba(255,150,60,' + (0.16*hot) + ')'; c.beginPath(); c.ellipse(0, -14, 30, 7, 0, Math.PI, 0); c.fill();   // (the fire's light on its underside)
+    c.restore();
+    for (const sx of [-1, 1]){ c.strokeStyle = '#5a2e14'; c.lineWidth = 2; c.beginPath(); c.arc(sx*47.5, -46, 4.4, sx > 0 ? -1.5 : 1.64, sx > 0 ? 1.5 : 4.64); c.stroke(); c.fillStyle = '#b8742f'; ell(c, sx*46.4, -50.2, 1.6, 1.3); c.fill(); }
+    c.fillStyle = '#4a2410'; ell(c, 0, -66, 46, 11); c.fill();
+    c.save(); ell(c, 0, -66, 45, 10.5); c.clip();
+    { const ig = c.createLinearGradient(0, -77, 0, -55); ig.addColorStop(0, '#3a1c0c'); ig.addColorStop(1, '#7a4420'); c.fillStyle = ig; c.fillRect(-46, -78, 92, 24); }
+    if (lvl > 0.02){
+      const dy = (1 - lvl)*15, k = 0.8 + lvl*0.2, cy = -66 + dy, rx = 42*k, ry = 9*k, q = paddle(P2, i), sa = q.on ? q.a : 0;
+      c.fillStyle = col; ell(c, 0, cy, rx, ry); c.fill();
+      c.save(); ell(c, 0, cy, rx, ry); c.clip();
+      // what was just poured in: streaks from where it landed, wound round by the stirring, fading as it mixes in
+      const prog = P2.st === 'mix' ? P2.mix : P2.st === 'dye' ? P2.green : 1;
+      if (P2.doseCol && prog < 1 && ((P2.st === 'mix' && P2.added) || (P2.st === 'dye' && P2.dyed))){
+        const age = E.t - (P2.doseT || 0), al = Math.min(1, age*2.5)*(1 - prog*prog), sweep = 0.9 + prog*5.2 + age*0.4;
+        c.lineCap = 'round';
+        for (let arm = 0; arm < 3; arm++){
+          c.strokeStyle = P2.doseCol; c.globalAlpha = al*(arm ? 0.6 : 0.95); c.lineWidth = (arm ? 3.2 : 5.5)*(1 - prog*0.5);
+          c.beginPath(); for (let n = 0; n <= 16; n++){ const u = n/16, th = Math.PI + arm*0.5 + u*sweep, rad = 0.62 - arm*0.14 + u*(0.22 - prog*0.5)*(arm ? -1 : 1); const x = Math.cos(th)*rx*clamp(rad, 0.08, 0.9), y = cy + Math.sin(th)*ry*clamp(rad, 0.08, 0.9); n ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke();
+        }
+        c.globalAlpha = al; c.fillStyle = P2.doseCol; ell(c, -25, cy + 0.5, 8*(1 - prog*0.6), 2.6*(1 - prog*0.6)); c.fill();
+        c.globalAlpha = 1;
+      }
+      // the mash turning: soft streaks that go round with the paddle, a shine, and the paddle's wake
+      c.lineCap = 'round';
+      for (let n = 0; n < 3; n++){ const a0 = sa*0.5 + n*2.1; c.strokeStyle = n % 2 ? 'rgba(255,255,255,.13)' : 'rgba(0,0,0,.1)'; c.lineWidth = 1.6; c.beginPath(); c.ellipse(0, cy, rx*(0.42 + n*0.17), ry*(0.42 + n*0.17), 0, a0, a0 + 1.1); c.stroke(); }
+      c.fillStyle = 'rgba(255,255,255,.2)'; ell(c, -12 + Math.sin(E.t*1.3)*5, cy - ry*0.35, 9, 1.8); c.fill();
+      if (q.on){ c.strokeStyle = 'rgba(255,255,255,.3)'; c.lineWidth = 1; for (const back of [0.35, 0.75]){ const a2 = q.a - back; c.beginPath(); c.ellipse(14 + Math.cos(a2)*17, cy + 5.5 + Math.sin(a2)*3.4, 5 + back*4, 1.4 + back, 0, 0, TAU); c.stroke(); } }
+      // bubbles once it's hot through
+      if (P2.st !== 'fill'){ for (let n = 0; n < 5; n++){ const ph = (E.t*0.7 + n*0.37 + i*0.2) % 1, rnd = mulberry(Math.floor(E.t*0.7 + n*0.37 + i*0.2)*13 + n*7), bx = (rnd()*2 - 1)*rx*0.7, by2 = cy + (rnd()*2 - 1)*ry*0.55; if (ph < 0.7){ c.strokeStyle = 'rgba(255,255,255,' + (0.5*(1 - ph/0.7)) + ')'; c.lineWidth = 0.7; ell(c, bx, by2, 0.8 + ph*2.6, (0.8 + ph*2.6)*0.5); c.stroke(); } } }
+      // the rim's shadow on the far side of the mash
+      c.strokeStyle = 'rgba(30,14,4,.28)'; c.lineWidth = 3; c.beginPath(); c.ellipse(0, cy + 0.6, rx, ry, 0, Math.PI*1.08, Math.PI*1.92); c.stroke();
+      c.restore();
+    }
+    c.restore();
+    c.strokeStyle = '#b8742f'; c.lineWidth = 3.4; ell(c, 0, -66, 46, 11); c.stroke();
+    c.strokeStyle = '#eeb06a'; c.lineWidth = 1.5; ell(c, 0, -66.6, 46, 11); c.stroke();
+    c.strokeStyle = 'rgba(255,244,220,.75)'; c.lineWidth = 1; c.beginPath(); c.ellipse(0, -66.8, 46, 11, 0, Math.PI*1.08, Math.PI*1.42); c.stroke();
+    // the tap, and the sludge running out of it into a bucket
+    if (P2.tap){ const sg = mix(SLUDGE[2], '#1c3a22', 0.25); c.fillStyle = sg; rr(c, TAP.x - 1.6, TAP.y, 3.2, 21, 1.4); c.fill(); c.fillStyle = col; rr(c, TAP.x - 1, TAP.y, 2, 21, 1); c.fill(); c.fillStyle = 'rgba(255,255,255,.4)'; c.fillRect(TAP.x - 0.6, TAP.y + ((E.t*30) % 7), 0.6, 5); }
+    c.fillStyle = '#8a6a26'; rr(c, TAP.x - 4, TAP.y - 9.5, 8, 6, 1.5); c.fill(); c.fillStyle = '#d9b75a'; rr(c, TAP.x - 3.4, TAP.y - 9.5, 6.8, 5, 1.4); c.fill();
+    c.fillStyle = '#b8902f'; rr(c, TAP.x - 2, TAP.y - 5, 4, 5.4, 1); c.fill(); c.fillStyle = 'rgba(255,255,255,.4)'; c.fillRect(TAP.x - 2.6, TAP.y - 8.8, 1, 3.6);
+    c.save(); c.translate(TAP.x, TAP.y - 9.5); c.rotate(P2.tap ? 1.1 : 0); c.strokeStyle = '#a8361d'; c.lineWidth = 1.8; c.lineCap = 'round'; c.beginPath(); c.moveTo(0, 0); c.lineTo(0, -5); c.stroke(); c.fillStyle = '#c4281c'; ell(c, 0, -5.4, 1.7, 1.7); c.fill(); c.restore();
+    // the fire's glow on the marble in front of the stove
+    c.globalCompositeOperation = 'lighter'; { const fg = c.createRadialGradient(0, 4, 2, 0, 4, 34); fg.addColorStop(0, 'rgba(255,150,60,' + (0.3*hot) + ')'); fg.addColorStop(1, 'rgba(255,150,60,0)'); c.fillStyle = fg; c.save(); c.translate(0, 4); c.scale(1, 0.34); c.translate(0, -4); ell(c, 0, 4, 34, 34); c.fill(); c.restore(); }
+    c.globalCompositeOperation = 'source-over';
     c.restore();
   }
-  // the roller mill: a hopper of green sludge on top, a big drum that rolls it out, and the sheet coming out at the right
+  // the roller mill: a big drum that rolls the sludge out, and the sheet coming out at the right.
+  // V47: it's fed from a low trough in front of its left end (trough(), where the buckets are tipped in), up a lift tube
+  // into a feed box over the drum; a belt wheel turns on the near post while it runs.
   function mill(c){
     const p = P.mill, m = M.mill;
     c.save(); c.translate(p.x, p.y);
     c.fillStyle = 'rgba(30,24,12,.3)'; ell(c, 6, 3, 58, 11); c.fill();
     c.fillStyle = '#4a5d6e'; rr(c, -46, -40, 92, 40, 4); c.fill(); c.fillStyle = '#5c7186'; c.fillRect(-46, -40, 92, 7); c.fillStyle = '#d9b75a'; c.fillRect(-46, -16, 92, 3);
-    for (const sx of [-42, 34]){ c.fillStyle = '#3d4d5c'; rr(c, sx, -78, 8, 40, 2); c.fill(); }
-    // the drum
-    c.fillStyle = '#7d8b92'; rr(c, -36, -74, 72, 30, 14); c.fill();
-    c.save(); c.beginPath(); rr(c, -36, -74, 72, 30, 14); c.clip(); c.fillStyle = 'rgba(40,50,56,.4)'; for (let k = 0; k < 8; k++){ const y = -74 + ((k*8 + m.roll*40) % 64) - 8; c.fillRect(-36, y, 72, 2); } c.fillStyle = 'rgba(255,255,255,.3)'; c.fillRect(-36, -70, 72, 4); c.restore();
-    c.fillStyle = '#d9b75a'; ell(c, -38, -59, 4, 4); c.fill(); ell(c, 38, -59, 4, 4); c.fill();
-    // the hopper of sludge (filled by the buckets)
-    c.fillStyle = '#9aa3a8'; c.beginPath(); c.moveTo(-60, -96); c.lineTo(-24, -96); c.lineTo(-30, -74); c.lineTo(-54, -74); c.closePath(); c.fill();
-    const lv = clamp(m.ink/3, 0, 1); if (lv > 0.02){ c.fillStyle = SLUDGE[2]; ell(c, -42, -94 + (1 - lv)*14, 17 - (1 - lv)*3, 3); c.fill(); }
+    c.fillStyle = 'rgba(255,255,255,.1)'; c.fillRect(-44, -33, 3, 31); c.fillStyle = 'rgba(0,0,0,.14)'; c.fillRect(30, -40, 16, 40);
+    c.fillStyle = '#3d4d5c'; for (const bx of [-40, -30, 30, 40]){ ell(c, bx, -8, 1.2, 1.2); c.fill(); }
+    for (const sx of [-42, 34]){ c.fillStyle = '#3d4d5c'; rr(c, sx, -80, 8, 42, 2); c.fill(); c.fillStyle = 'rgba(255,255,255,.14)'; c.fillRect(sx + 1, -78, 1.4, 38); }
+    // the drum, and a thinner roller under it that the sheet comes out between
+    c.fillStyle = '#58656d'; rr(c, -34, -48, 68, 9, 4.5); c.fill();
+    c.fillStyle = '#7d8b92'; rr(c, -36, -76, 72, 30, 14); c.fill();
+    c.save(); c.beginPath(); rr(c, -36, -76, 72, 30, 14); c.clip(); c.fillStyle = 'rgba(40,50,56,.4)'; for (let k = 0; k < 8; k++){ const y = -76 + ((k*8 + m.roll*40) % 64) - 8; c.fillRect(-36, y, 72, 2); } c.fillStyle = 'rgba(255,255,255,.3)'; c.fillRect(-36, -72, 72, 4); c.fillStyle = 'rgba(20,30,36,.25)'; c.fillRect(-36, -52, 72, 6);
+    if (m.run > 0.3){ c.fillStyle = 'rgba(79,154,60,.5)'; c.fillRect(-30, -50, 60, 4); }   // (green squeezing out along the nip)
+    c.restore();
+    for (const ax of [-38, 38]){ c.fillStyle = '#d9b75a'; ell(c, ax, -61, 4.6, 4.6); c.fill(); c.fillStyle = '#b8862a'; ell(c, ax, -61, 2, 2); c.fill(); }
+    { c.save(); c.translate(-38, -61); c.rotate(m.roll*5); c.strokeStyle = '#8a6a26'; c.lineWidth = 1.1; for (let k = 0; k < 3; k++){ c.rotate(TAU/3); c.beginPath(); c.moveTo(0, 0); c.lineTo(0, 4.2); c.stroke(); } c.restore(); }
+    // the feed box over the left end of the drum (the lift tube comes up into it)
+    c.fillStyle = '#3d4d5c'; rr(c, -44, -92, 26, 15, 3); c.fill(); c.fillStyle = '#5c7186'; c.fillRect(-44, -92, 26, 4); c.fillStyle = '#d9b75a'; c.fillRect(-44, -80.5, 26, 1.6);
+    // the lip the sheet slides out over, at the right
+    c.fillStyle = '#5c7186'; c.fillRect(40, -45, 12, 3); c.fillStyle = '#3d4d5c'; c.fillRect(40, -42, 12, 1.4);
     c.fillStyle = m.run > 0.5 ? '#9fe08a' : '#2f4f38'; ell(c, 30, -28, 3, 3); c.fill();
+    if (m.run > 0.5){ c.globalCompositeOperation = 'lighter'; c.fillStyle = 'rgba(140,255,120,.25)'; ell(c, 30, -28, 6, 6); c.fill(); c.globalCompositeOperation = 'source-over'; }
     c.restore();
   }
-  // the sheet runs along a table from the mill to the cutter
+  // V47: the feed trough (a steel funnel on legs at bucket height) and the lift tube from under it up into the mill's
+  // feed box, with a sight glass you can see the green climbing in while the mill runs
+  function trough(c){
+    const m = M.mill, lv = clamp(m.ink/3, 0, 1), h = TR.h;
+    c.save(); c.translate(TR.x, TR.y);
+    c.fillStyle = 'rgba(30,24,12,.28)'; ell(c, 3, 2, 22, 5); c.fill();
+    // the tube: from under the funnel, up and over to the feed box
+    const ex = P.mill.x - 31 - TR.x, ey = P.mill.y - 86 - TR.y;
+    const tube = () => { c.beginPath(); c.moveTo(4, -6); c.quadraticCurveTo(15, -5, 17, -18); c.lineTo(ex, ey); };
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    tube(); c.strokeStyle = '#33414e'; c.lineWidth = 8; c.stroke(); tube(); c.strokeStyle = '#5c7186'; c.lineWidth = 5; c.stroke();
+    // the sight glass along its straight run
+    { const x0 = 17.6, y0 = -24, x1 = ex - 0.6, y1 = ey + 8, L = Math.hypot(x1 - x0, y1 - y0);
+      c.strokeStyle = '#1e2a30'; c.lineWidth = 3.2; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+      if (lv > 0.02){ c.strokeStyle = SLUDGE[2]; c.lineWidth = 2.2; if (m.run > 0.3){ c.setLineDash([5, 3.5]); c.lineDashOffset = m.roll*26; } c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke(); c.setLineDash([]); c.lineDashOffset = 0; }
+      c.strokeStyle = 'rgba(255,255,255,.35)'; c.lineWidth = 0.7; c.beginPath(); c.moveTo(x0 - 1, y0); c.lineTo(x1 - 1, y1); c.stroke();
+      c.fillStyle = '#d9b75a'; for (const u of [0, 1]){ c.save(); c.translate(lerp(x0, x1, u), lerp(y0, y1, u)); c.rotate(Math.atan2(y1 - y0, x1 - x0)); c.fillRect(-1.5, -4.6, 3, 9.2); c.restore(); } }
+    // legs and the funnel
+    c.fillStyle = '#3d4d5c'; c.fillRect(-11, -10, 2.4, 10); c.fillRect(8.6, -10, 2.4, 10); c.fillRect(-12, -1.6, 24, 1.6);
+    const fg = c.createLinearGradient(-16, 0, 16, 0); fg.addColorStop(0, '#aab3b6'); fg.addColorStop(0.4, '#c3cacc'); fg.addColorStop(1, '#7d878c');
+    c.fillStyle = fg; c.beginPath(); c.moveTo(-16, -h); c.lineTo(16, -h); c.lineTo(8, -8); c.lineTo(-8, -8); c.closePath(); c.fill();
+    c.fillStyle = '#2a2624'; ell(c, 0, -h, 15.4, 3.6); c.fill();
+    if (lv > 0.02){ c.save(); ell(c, 0, -h, 15, 3.4); c.clip(); c.fillStyle = SLUDGE[2]; ell(c, 0, -h + (1 - lv)*3.2, 15 - (1 - lv)*4, 3.4 - (1 - lv)*1); c.fill(); c.fillStyle = 'rgba(255,255,255,.22)'; ell(c, -4, -h + (1 - lv)*3.2 - 0.6, 4, 0.8); c.fill(); c.restore(); }
+    c.strokeStyle = '#d4dadc'; c.lineWidth = 1.4; ell(c, 0, -h, 16, 3.8); c.stroke();
+    c.restore();
+  }
+  // the sheet runs along a table from the mill to the cutter.
+  // V47: a table with a top you can see, and the sheet lying on it as a printed strip of notes moving along (darker and
+  // shiny where it's still wet from the mill)
   function sheetTable(c){
-    const x0 = P.mill.x + 44, x1 = P.cut.x - 30, y = P.mill.y - 2;
-    c.fillStyle = 'rgba(30,24,12,.25)'; c.fillRect(x0, y + 1, x1 - x0, 5);
-    c.fillStyle = '#6e4428'; for (let x = x0 + 4; x < x1; x += 40) c.fillRect(x, y - 30, 3, 30);
-    c.fillStyle = '#8a5a36'; rr(c, x0, y - 34, x1 - x0, 6, 2); c.fill();
-    c.fillStyle = '#4f9a3c'; c.fillRect(x0 - 4, y - 38, x1 - x0 + 14, 5);
-    c.fillStyle = 'rgba(230,250,210,.5)'; const off = M.sheet % 16; for (let x = x0 - 4 + off; x < x1 + 10; x += 16){ ell(c, x, y - 35.5, 1.6, 1.1); c.fill(); }
-    c.fillStyle = 'rgba(30,70,24,.35)'; c.fillRect(x0 - 4, y - 34, x1 - x0 + 14, 1.2);
+    const x0 = P.mill.x + 44, x1 = P.cut.x - 28, y = P.mill.y - 2, w = x1 - x0;
+    c.fillStyle = 'rgba(30,24,12,.25)'; c.fillRect(x0 + 2, y, w, 5);
+    c.fillStyle = '#5e3c22'; for (let x = x0 + 6; x < x1; x += 41) c.fillRect(x, y - 33, 3.4, 33);
+    c.fillStyle = '#6e4428'; c.fillRect(x0 + 6, y - 14, w - 12, 2);
+    c.fillStyle = '#a57d50'; c.fillRect(x0, y - 45, w, 12); c.fillStyle = 'rgba(255,255,255,.14)'; c.fillRect(x0, y - 45, w, 1.2);
+    c.fillStyle = '#7a5232'; c.fillRect(x0, y - 33, w, 3.4); c.fillStyle = 'rgba(40,24,10,.3)'; c.fillRect(x0, y - 29.6, w, 1.2);
+    sheetStrip(c, x0 - 6, x1 + 4, y - 43.5, 8);
+  }
+  // the printed sheet between x0 and x1 (top edge yt, d deep): note after note, going by with M.sheet
+  function sheetStrip(c, x0, x1, yt, d){
+    c.save(); c.beginPath(); c.rect(x0, yt - 0.5, x1 - x0, d + 2); c.clip();
+    c.fillStyle = 'rgba(30,60,24,.35)'; c.fillRect(x0, yt + d, x1 - x0, 1.2);
+    c.fillStyle = '#6fae55'; c.fillRect(x0, yt, x1 - x0, d);
+    const NW = 15, off = M.sheet % NW, xa = P.mill.x + 38;
+    for (let x = xa + off - NW; x < x1 + NW; x += NW){
+      c.strokeStyle = 'rgba(230,250,210,.6)'; c.lineWidth = 0.6; c.strokeRect(x + 1.4, yt + 1.3, NW - 2.8, d - 2.6);
+      c.fillStyle = 'rgba(230,250,210,.7)'; ell(c, x + NW/2, yt + d/2, 1.7, 1.5); c.fill();
+      c.fillStyle = 'rgba(40,100,36,.45)'; c.fillRect(x, yt, 0.7, d);
+    }
+    { const wg = c.createLinearGradient(xa, 0, xa + 70, 0); wg.addColorStop(0, 'rgba(36,104,34,.55)'); wg.addColorStop(1, 'rgba(36,104,34,0)'); c.fillStyle = wg; c.fillRect(xa - 10, yt, 80, d);
+      const hg = c.createLinearGradient(xa, 0, xa + 50, 0); hg.addColorStop(0, 'rgba(255,255,255,.35)'); hg.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = hg; c.fillRect(xa - 10, yt + 1.2, 60, 1.1); }
+    c.restore();
   }
   // the cutter: a guillotine that drops onto the sheet, and the notes on its tray
   function cutter(c){
@@ -1470,12 +1787,18 @@ function makeBank(){
     c.save(); c.translate(p.x, p.y);
     c.fillStyle = 'rgba(30,24,12,.3)'; ell(c, 4, 3, 44, 10); c.fill();
     c.fillStyle = '#6e2f2f'; rr(c, -30, -36, 60, 36, 4); c.fill(); c.fillStyle = '#d9b75a'; c.fillRect(-30, -20, 60, 3);
-    c.fillStyle = '#5a2626'; c.fillRect(-28, -96, 8, 62); c.fillRect(20, -96, 8, 62); c.fillStyle = '#7a3a3a'; rr(c, -32, -104, 64, 10, 3); c.fill();
-    const by = -86 + cu.down*44; c.fillStyle = '#c9d4d8'; c.beginPath(); c.moveTo(-20, by); c.lineTo(20, by); c.lineTo(20, by + 8); c.lineTo(-20, by + 13); c.closePath(); c.fill(); c.fillStyle = '#5d6569'; c.fillRect(-20, by - 4, 40, 4);
-    c.fillStyle = '#4f9a3c'; c.fillRect(-30, -40, 30, 4);
+    c.fillStyle = 'rgba(255,255,255,.1)'; c.fillRect(-28, -34, 3, 30); c.fillStyle = 'rgba(0,0,0,.14)'; c.fillRect(18, -36, 12, 36);
+    // its bed, with the sheet coming in from the left as far as the blade
+    c.fillStyle = '#8a8f93'; c.fillRect(-30, -47, 60, 11); c.fillStyle = 'rgba(255,255,255,.25)'; c.fillRect(-30, -47, 60, 1.1); c.fillStyle = '#5d6569'; c.fillRect(-30, -37, 60, 1.6);
+    c.restore(); sheetStrip(c, p.x - 30, p.x + 3, P.mill.y - 2 - 43.5, 8); c.save(); c.translate(p.x, p.y);
+    c.fillStyle = '#5a2626'; c.fillRect(-28, -98, 8, 62); c.fillRect(20, -98, 8, 62); c.fillStyle = 'rgba(255,255,255,.12)'; c.fillRect(-27, -96, 1.4, 58); c.fillRect(21, -96, 1.4, 58);
+    c.fillStyle = '#7a3a3a'; rr(c, -32, -106, 64, 10, 3); c.fill(); c.fillStyle = 'rgba(255,255,255,.16)'; c.fillRect(-30, -105, 60, 1.4);
+    const by = -88 + cu.down*42; c.fillStyle = '#c9d4d8'; c.beginPath(); c.moveTo(-20, by); c.lineTo(20, by); c.lineTo(20, by + 8); c.lineTo(-20, by + 13); c.closePath(); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.55)'; c.beginPath(); c.moveTo(-20, by + 11.4); c.lineTo(20, by + 6.4); c.lineTo(20, by + 8); c.lineTo(-20, by + 13); c.closePath(); c.fill();
+    c.fillStyle = '#5d6569'; c.fillRect(-20, by - 4, 40, 4); c.fillStyle = '#d9b75a'; for (const bx of [-12, 0, 12]){ ell(c, bx, by - 2, 1, 1); c.fill(); }
     // the tray of notes in front
-    c.fillStyle = '#7d8b92'; c.fillRect(-18, -2, 40, 4);
-    for (let i = 0; i < Math.min(cu.tray, 16); i++) itemCash(c, -8 + (i % 3)*10, -2 - Math.floor(i/3)*2.2, 0.7);
+    c.fillStyle = '#5d6569'; c.fillRect(-20, 1, 44, 2.4); c.fillStyle = '#8f999c'; c.fillRect(-20, -3, 44, 4.4); c.fillStyle = 'rgba(255,255,255,.25)'; c.fillRect(-20, -3, 44, 1);
+    for (let i = 0; i < Math.min(cu.tray, 16); i++) itemCash(c, -8 + (i % 3)*10, -3 - Math.floor(i/3)*2.2, 0.7);
     c.restore();
   }
   function stackTable(c){
@@ -1711,7 +2034,9 @@ function makeBank(){
   function items(list){
     list.push({ y: P.bags.y, f: c => bagPile(c, P.bags, M.piles[0]) }, { y: P.bags2.y, f: c => bagPile(c, P.bags2, M.piles[1]) }, { y: P.shred.y, f: shredder });
     if (M.pour) list.push({ y: M.pour.w.y + 0.5, f: drawPour });   // (V21: the bag being poured, in front of the one pouring it)
-    for (const p of POTS) list.push({ y: p.y, f: c => pot(c, p) });
+    for (const p of POTS){ const L = standL(p), R2 = standR(p); list.push({ y: p.y, f: c => pot(c, p) }, { y: L.y, f: c => stand(c, L.x, L.y, -1, true) }, { y: R2.y, f: c => stand(c, R2.x, R2.y, 1) }); }
+    if (M.dose) list.push({ y: M.dose.w.zy + 0.5, f: drawDose });   // (V47: the bottle being poured, in front of whoever pours it)
+    list.push({ y: TR.y, f: trough });
     list.push({ y: P.mill.y, f: mill }, { y: P.mill.y - 1, f: sheetTable }, { y: P.cut.y, f: cutter }, { y: P.stack.y, f: stackTable });
     props(list);
     // massive heaps of leaves out on the curb, and the cash container
@@ -1740,12 +2065,12 @@ function makeBank(){
     { const t0 = sw.trips; yield within(5.5, () => sw.trips > t0); } yield 0.3;
     // 2. the shredder starts: the shreds blow over into the pot, mixed, then dyed green
     sc.focus = 2; M.hold = false; M.shred.bags = Math.max(M.shred.bags, 2); beep(dr, 'chat');
-    camFrame({ x0: P.shred.x - 50, x1: POTS[1].x + 80, y0: POTS[0].y - 100, y1: POTS[1].y + 40 }, 1.3, { zmax: zc*0.9 });
+    camFrame({ x0: P.shred.x - 40, x1: POTS[1].x + 96, y0: POTS[0].y - 100, y1: POTS[1].y + 40 }, 1.3, { zmax: zc*0.9 });
     yield within(9, () => POTS[1].st !== 'fill'); yield within(10, () => POTS[1].green > 0.85); yield 0.5;
     // 3. along the line: a bucket of green into the roller mill, the long sheet, the cutter, the stacks of notes
     sc.focus = 3; M.table = Math.max(M.table, 2);   // (so the runner has a bundle to take out by the time we get there)
-    camFrame({ x0: POTS[1].x - 50, x1: P.mill.x + 70, y0: P.mill.y - 110, y1: POTS[1].y + 30 }, 1.4, { zmax: zc*0.85 });
-    yield 2.6;
+    camFrame({ x0: POTS[1].x - 50, x1: P.mill.x + 70, y0: P.mill.y - 110, y1: POTS[1].y + 48 }, 1.4, { zmax: zc*0.85 });
+    yield within(4.5, () => M.troughBy && M.troughBy.holdUp); yield 1.5;   // (V47: till a bucket has been tipped into the trough)
     camFrame({ x0: P.mill.x - 40, x1: P.stack.x + 50, y0: P.cut.y - 120, y1: P.stack.y + 50 }, 2.4, { zmax: zc*0.9 });
     yield 2.8;
     // 4. out of the side door to the container
@@ -1904,7 +2229,7 @@ function* storageRide(){
 // ═════════════════════════ main: the order of things, and the frame loop
 const ORDER = ['factory', 'bank', 'storage'];
 function setup(id){
-  E.actors = []; E.parts = []; E.fx = []; E.jobs = [];
+  E.actors = []; E.parts = []; E.fx = []; E.jobs = []; E.amb = null;
   E.scene = id === 'factory' ? makeFactory() : id === 'bank' ? makeBank() : makeStorage();
   makeTruck(0);
   E.tinker = rider(E.opts.robot | 0);
@@ -1932,6 +2257,7 @@ function stepWorld(dt){
   if (E.scene) E.scene.update(dt);
   for (const p of E.parts) if (p.k === 'fly' && p.t + dt >= p.life && p.onEnd && !p.ended){ p.ended = true; p.onEnd(); }
   updParts(dt);
+  updAmb(dt);
 }
 function frame(dt){
   if (E.main) stepCo(E.main, dt);
@@ -1954,9 +2280,11 @@ function drawPart(c, p){
     const t = clamp(p.t/p.dur, 0, 1), e = t*t*(3 - 2*t), x = lerp(p.x0, p.x1, e), y = lerp(p.y0, p.y1, e) - Math.sin(t*Math.PI)*p.arc;
     if (p.kind === 'cash') itemCash(c, x, y + 3, 0.9, Math.sin(t*7)*0.5);
     else if (p.kind === 'bag') H.drawLeafBag(c, x, y + 8, 12, 3);
+    else if (p.kind === 'note') itemNote(c, x, y, 0.8, p.rot*0.2 + Math.sin(t*5)*0.5);
     else if (p.kind === 'leaf') H.drawLeaf(c, x, y, p.s || 5, p.rot + t*(p.spin || 6), p.ci || 0, 0, 1, 1, 1, 0);
     else if (p.kind === 'shred'){ c.fillStyle = p.col || '#c0432a'; c.save(); c.translate(x, y); c.rotate(p.rot + t*9); if (p.big) c.fillRect(-2.4, -1.2, 4.8, 2.4); else c.fillRect(-1.6, -0.8, 3.2, 1.6); c.restore(); }
-  } else if (p.k === 'spark'){ c.fillStyle = p.col || '#ffd27a'; c.globalAlpha = a; c.fillRect(p.x - 1, p.y - 1, 2.2, 2.2); c.globalAlpha = 1; }
+  } else if (p.k === 'spark'){   // (V47: a short bright streak along the way it flies)
+    c.globalAlpha = a; c.globalCompositeOperation = 'lighter'; c.strokeStyle = p.col || '#ffd27a'; c.lineWidth = 1.5; c.lineCap = 'round'; c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(p.x - (p.vx || 0)*0.035, p.y - (p.vy || 0)*0.035); c.stroke(); c.fillStyle = 'rgba(255,255,255,.9)'; c.fillRect(p.x - 0.6, p.y - 0.6, 1.2, 1.2); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; }
   else if (p.k === 'puff'){ c.globalAlpha = a*0.7; c.fillStyle = p.col || 'rgba(200,196,190,1)'; ell(c, p.x, p.y, p.r*(1.4 - a*0.4), p.r*(1.4 - a*0.4)); c.fill(); c.globalAlpha = 1; }
   else if (p.k === 'drop'){ c.fillStyle = p.col; ell(c, p.x, p.y, 1.5, 1.8); c.fill(); }
 }
@@ -1985,7 +2313,7 @@ function draw(){
     sc.items(list, V);
     for (const o of E.actors){
       if (o.hidden || o.st === 'ride') continue;
-      const it = { y: o.y, f: () => { c.save(); c.globalAlpha = o.alpha; H.drawRobot(o); c.restore(); } };
+      const it = { y: o.zy != null ? o.zy : o.y, f: () => { c.save(); c.globalAlpha = o.alpha; H.drawRobot(o); c.restore(); } };
       (o.y >= LANE - 26 ? after : list).push(it);
     }
     list.sort((a, b) => a.y - b.y);
@@ -2001,8 +2329,10 @@ function draw(){
   // (sparks and steam inside a building only show once you can see in)
   const SB = sc && sc.B, hid = SB && SB.reveal < 0.5 ? p => !p.out && p.x > SB.x0 && p.x < SB.x1 && p.y < SB.yf - 4 : null;
   for (const p of E.parts) if (!(hid && hid(p.k === 'fly' ? { x: p.x1, y: p.y1 } : p))) drawPart(c, p);
+  drawAmb(c);
   c.setTransform(D, 0, 0, D, 0, 0);
   for (const f of E.fx) if (f.k === 'say') drawSay(c, f);
+  drawVignette(c, W, Hh);   // (V47: warm light from the top left, the corners a little darker)
   // cinema bars, and the fade
   const bar = Math.round(Hh*0.06); c.fillStyle = '#120c08'; c.fillRect(0, 0, W, bar); c.fillRect(0, Hh - bar, W, bar);
   if (E.fade > 0.001){ c.fillStyle = 'rgba(18,12,8,' + clamp(E.fade, 0, 1) + ')'; c.fillRect(0, 0, W, Hh); }
@@ -2025,7 +2355,7 @@ return {
   },
   frame(dt){ if (E.on) frame(dt); },
   // for tests: where it's got to, and fast-forwarding without drawing
-  dbg(){ const sc = E.scene; return sc && sc.POTS ? { pots: sc.POTS.map(p => p.st + ':' + p.L.toFixed(2) + ':' + p.green.toFixed(2)), hold: sc.M.hold, set: sc.M.set, open: sc.open, bags: sc.M.shred.bags, busy: +sc.M.shred.busy.toFixed(1), spill: sc.M.spill.length, trips: sc.sweeper && sc.sweeper.trips, pours: sc.M.pours, g: sc.greeter && sc.greeter.st2 } : null; },
+  dbg(){ const sc = E.scene; return sc && sc.POTS ? { pots: sc.POTS.map(p => p.st + ':' + p.L.toFixed(2) + ':' + p.green.toFixed(2)), hold: sc.M.hold, set: sc.M.set, open: sc.open, bags: sc.M.shred.bags, busy: +sc.M.shred.busy.toFixed(1), spill: sc.M.spill.length, trips: sc.sweeper && sc.sweeper.trips, pours: sc.M.pours, g: sc.greeter && sc.greeter.st2, dose: sc.M.dose ? +sc.M.dose.flow.toFixed(2) : 0, tap: sc.POTS.map(p => p.tap | 0), trough: !!(sc.M.troughBy && sc.M.troughBy.holdUp && sc.M.troughBy.full) } : null; },
   state(){ const sc = E.scene; return { on: E.on, scene: sc && sc.id, t: +E.t.toFixed(2), fade: +E.fade.toFixed(2), cam: { x: Math.round(E.cam.x), y: Math.round(E.cam.y), z: +E.cam.z.toFixed(2) }, actors: E.actors.length, focus: sc ? sc.focus : null, reveal: sc && sc.B ? +sc.B.reveal.toFixed(2) : null, pot: sc && sc.POT ? sc.POT.st : null, truck: E.truck ? Math.round(E.truck.x) : null, tinker: E.tinker ? { x: Math.round(E.tinker.x), y: Math.round(E.tinker.y), st: E.tinker.st } : null }; },
   // V21 (tests and screenshots): put the camera somewhere for a moment, and keep it there (hold) until the next call
   peek(x, y, z, hold){ E.camTw = null; E.follow = null; Object.assign(E.cam, { x, y, z }); E.hold = !!hold; },
